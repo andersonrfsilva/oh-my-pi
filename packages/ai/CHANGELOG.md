@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed missing tool-use arguments in Anthropic auth-gateway streams when providers finalize tool calls without argument deltas.
+
 ## [19.4.0] - 2026-11-30
 
 ### Added

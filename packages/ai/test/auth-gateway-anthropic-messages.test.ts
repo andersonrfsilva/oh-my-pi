@@ -494,6 +494,21 @@ describe("anthropic-messages encodeStream", () => {
 		expect(sse.map(frame => frame.event)).toEqual(sse.map(frame => String(frame.data.type)));
 	});
 
+	it("emits finalized arguments for tool calls that stream no argument deltas", async () => {
+		const calls: ToolCall[] = [
+			{ type: "toolCall", id: "call_1", name: "get_weather", arguments: { city: "Paris" } },
+			{ type: "toolCall", id: "call_2", name: "search", arguments: { query: "snow", limit: 2 } },
+		];
+		const message = assistant(calls, { stopReason: "toolUse" });
+		const sse = await readSse(encodeStream(streamOf(eventsFor(message, { argumentDeltas: false })), "m"));
+		for (const [index, call] of calls.entries()) {
+			const deltas = dataOf(sse, "content_block_delta").filter(data => data.index === index);
+			expect(deltas.map(data => data.delta)).toEqual([
+				{ type: "input_json_delta", partial_json: JSON.stringify(call.arguments) },
+			]);
+		}
+	});
+
 	it("emits persisted server-tool blocks before the next streamed content block", async () => {
 		const call = {
 			type: "server_tool_use",
