@@ -11,6 +11,7 @@ import {
 } from "@opentelemetry/sdk-metrics";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { EVAL_STATE_CONTEXT_TYPE } from "@oh-my-pi/pi-coding-agent/eval/state";
+import type { ComposerPredictionEvent } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import {
 	ComposerPredictionController,
 	parseComposerPrediction,
@@ -85,6 +86,7 @@ interface HarnessOptions {
 	thinkingLevel?: ThinkingLevel;
 	deadlineMs?: number;
 	meterProvider?: MeterProvider;
+	emitPrediction?: (event: ComposerPredictionEvent) => void | Promise<void>;
 	sessionManager?: SessionManager;
 }
 
@@ -132,6 +134,7 @@ function harness(options: HarnessOptions = {}) {
 	const controller = new ComposerPredictionController(ctx, {
 		deadlineMs: options.deadlineMs,
 		meterProvider: options.meterProvider,
+		emitPrediction: options.emitPrediction,
 	});
 	// The composer's ghost reads `choices` reactively: count the changes it would repaint on.
 	let renders = -1;
@@ -207,6 +210,29 @@ describe("ComposerPredictionController", () => {
 
 		expect(controller.choices).toEqual(["now run the tests"]);
 		expect(renders()).toBe(1);
+	});
+
+	it("notifies extensions once per offer and retirement without letting handler failures affect the composer", async () => {
+		const events: ComposerPredictionEvent[] = [];
+		const { controller, reply } = harness({
+			alternatives: true,
+			emitPrediction(event) {
+				events.push(event);
+				if (event.choices.length) throw new Error("offer handler failed");
+				return Promise.reject(new Error("retirement handler failed"));
+			},
+		});
+		controller.request();
+		await reply(0, "1. run the tests\n2. ship it");
+		expect(controller.choices).toEqual(["run the tests", "ship it"]);
+
+		controller.cancel();
+		controller.cancel();
+		expect(controller.choices).toBeUndefined();
+		expect(events).toEqual([
+			{ type: "composer_prediction", choices: ["run the tests", "ship it"] },
+			{ type: "composer_prediction", choices: [] },
+		]);
 	});
 
 	it("splits the reply into alternatives only with composer.predictionAlternatives on", async () => {

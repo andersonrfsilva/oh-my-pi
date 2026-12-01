@@ -484,7 +484,9 @@ export class EventController {
 		this.#toolArgsReveal = new ToolArgsRevealController({
 			getSmoothStreaming: () => cfgDisplaySmoothStreaming.get(this.ctx.settings),
 		});
-		this.composerPrediction = new ComposerPredictionController(ctx);
+		this.composerPrediction = new ComposerPredictionController(ctx, {
+			emitPrediction: event => ctx.session.extensionRunner?.emit(event),
+		});
 		this.#handlers = {
 			agent_start: e => this.#handleAgentStart(e),
 			agent_pause: e => this.#handleAgentPause(e),

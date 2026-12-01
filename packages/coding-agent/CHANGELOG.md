@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Interactive extensions can observe offered and retired composer suggestions through `composer_prediction`.
+
 ## [19.4.0] - 2026-11-30
 
 ### Breaking Changes
