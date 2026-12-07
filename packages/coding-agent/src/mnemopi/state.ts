@@ -39,7 +39,7 @@ import mnemopiInstructions from "../prompts/system/mnemopi-instructions.md" with
 import { type MnemopiBackendConfig, type MnemopiScoping, truncateApproxTokens } from "./config";
 import { mnemopiEmbedClient } from "./embed-client";
 import { filterRelevantMemories } from "./relevance";
-import { cfgMnemopiAutoRetain, cfgMnemopiInjectionTokenLimit, cfgMnemopiRecallRelevance } from "./settings";
+import { cfgMnemopiAutoRetain, cfgMnemopiInjectionTokenLimit, cfgMnemopiRecallRelevance, cfgMnemopiScoping } from "./settings";
 
 /** A rendered recall block and where each tracked memory's text starts in it. */
 interface RecallBlock {
@@ -339,7 +339,7 @@ export interface MnemopiSessionStateApi {
  * A live `mnemopi.*` edit re-applies the backend, so the state's config agrees with the settings.
  */
 export function renderMnemopiInstructions(settings: Settings, subagent: boolean): string {
-	return prompt.render(mnemopiInstructions, { autoRetain: !subagent && cfgMnemopiAutoRetain.get(settings) });
+	return prompt.render(mnemopiInstructions, { autoRetain: !subagent && cfgMnemopiScoping.get(settings) !== "project-bound" && cfgMnemopiAutoRetain.get(settings) });
 }
 
 export class MnemopiSessionState implements MnemopiSessionStateApi {
@@ -358,6 +358,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 	unsubscribe?: () => void;
 	#retentionCursorLoaded = false;
 	#recallGeneration = 0;
+	#bindingInvalid = false;
 	readonly #automaticRecallJudge?: Pick<ChainJudge, "withCandidate">;
 	readonly #automaticRecallTimeoutMs: number;
 
@@ -378,6 +379,24 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 			: createScopedResources(options.config);
 	}
 
+	invalidateProjectBinding(): void {
+		this.#bindingInvalid = true;
+		this.#recallGeneration++;
+		this.lastRecallSnippet = undefined;
+	}
+
+	#assertProjectBinding(): void {
+		if (this.config.scoping !== "project-bound") return;
+		if (this.#bindingInvalid) throw new Error("Project-bound memory is no longer authorized");
+		if (this.aliasOf instanceof MnemopiSessionState) this.aliasOf.#assertProjectBinding();
+		else if (!this.aliasOf) {
+			const binding = this.session.sessionManager.getProjectBinding();
+			if (binding?.state !== "bound" || binding.root !== this.config.projectRoot) {
+				throw new Error("Project-bound memory requires an authorized project binding");
+			}
+		}
+	}
+
 	/** Retain-bank store; only on the thread that owns the banks. */
 	get memory(): Mnemopi {
 		return this.#local().retain.memory;
@@ -390,6 +409,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 
 	/** This thread's live banks; an alias of a parent on another thread has none. */
 	#local(): MnemopiScopedResources {
+		this.#assertProjectBinding();
 		if (this.#scoped) return this.#scoped;
 		throw new Error("Mnemopi banks live on the parent session's thread; use the parent state.");
 	}
@@ -517,6 +537,9 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		id: string,
 		options: MnemopiMemoryEditOptions = {},
 	): MnemopiMemoryEditResult {
+		if (this.config.scoping === "project-bound") {
+			throw new Error("Project-bound memory edits require explicit authorization");
+		}
 		const parent = this.#remoteParent();
 		if (parent) return parent.editScopedMemory(op, id, options);
 		return withLoopPhase("mnemopi.edit", () => {
@@ -593,8 +616,15 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 	 * another thread recalls without the deadline).
 	 */
 	async #collectRecall(query: string, embedDeadline?: AbortSignal): Promise<RecallResult[]> {
+		this.#assertProjectBinding();
+		const generation = this.#recallGeneration;
 		const parent = this.#remoteParent();
-		if (parent) return await parent.collectScopedRecallResults(query);
+		if (parent) {
+			const result = await parent.collectScopedRecallResults(query);
+			this.#assertProjectBinding();
+			if (generation !== this.#recallGeneration) throw new Error("Project-bound memory result is obsolete");
+			return result;
+		}
 		const scoped = this.#local();
 		const merged: RecallResult[] = [];
 		const byId = new Map<string, number>();
@@ -633,6 +663,8 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 			}
 			if (targetSucceeded) successfulTargets++;
 		}
+		this.#assertProjectBinding();
+		if (generation !== this.#recallGeneration) throw new Error("Project-bound memory result is obsolete");
 		return withLoopPhase("mnemopi.recall", () => {
 			if (successfulTargets === 0 && failures.length > 0) {
 				if (failures.length === 1) throw failures[0].error;
@@ -690,6 +722,9 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		options: MnemopiRememberOptions = {},
 		target?: MnemopiBankTarget,
 	): string {
+		if (this.config.scoping === "project-bound") {
+			throw new Error("Project-bound memory writes require explicit authorization");
+		}
 		const parent = this.#remoteParent();
 		if (parent) return parent.rememberScoped(memory, options, target);
 		return withLoopPhase("mnemopi.retain", () => {
@@ -714,12 +749,13 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		budget?: (block: string) => string,
 	): Promise<RecallBlock | undefined> {
 		const deadline = AbortSignal.timeout(this.#automaticRecallTimeoutMs);
+		const generation = this.#recallGeneration;
 		const recalled = await this.#collectRecall(query, signal ? AbortSignal.any([signal, deadline]) : deadline);
 		if (signal?.aborted) return undefined;
 		const results: RecallCandidate[] | undefined = this.#relevanceFilterActive()
 			? await this.#filterAutomaticRecall(query, budget ? visibleCandidates(recalled, budget) : recalled, signal)
 			: recalled;
-		if (!results) return undefined;
+		if (!results || generation !== this.#recallGeneration || this.#bindingInvalid) return undefined;
 		if (results.length === 0) return { text: "", memories: [] };
 		const { text, offsets } = formatRecallBlock(results);
 		const memories = results.flatMap((result, index) =>
@@ -872,6 +908,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		budget: (block: string) => string = block => this.budgetRecallBlock(block),
 	): Promise<MemoryPromptPreparation | undefined> {
 		if (!this.config.autoRecall || this.hasRecalledForFirstTurn) return undefined;
+		if (this.#bindingInvalid) return undefined;
 		const latestPrompt = promptText.trim();
 		if (!latestPrompt) return undefined;
 		const generation = ++this.#recallGeneration;
@@ -899,6 +936,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 			return truncateRecallQuery(query, latestPrompt, this.config.recallMaxQueryChars);
 		});
 		const recall = await this.#recallBlock(truncated, signal, budget);
+		if (generation !== this.#recallGeneration || this.#bindingInvalid) return undefined;
 		// An aborted or failed relevance check delivers nothing yet still consumes the first turn: one
 		// attempt per session, so the system prompt never changes mid-session. Nothing is persisted, so a
 		// resume recalls afresh.
@@ -923,6 +961,14 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		return true;
 	}
 
+	/** Store only text supplied directly by a human command. */
+	rememberHumanFact(content: string): string {
+		this.#assertProjectBinding();
+		if (this.config.scoping !== "project-bound" || this.aliasOf) throw new Error("Human fact requires a project-bound session");
+		const [scrubbed, options] = redactRememberWrite(content, { source: "coding-agent-human", scope: "bank", extract: false, veracity: "stated", memoryType: "fact" });
+		return this.#local().retain.memory.remember(scrubbed, options);
+	}
+
 	async recallForCompaction(messages: AgentMessage[], signal?: AbortSignal): Promise<string | undefined> {
 		const flat = withLoopPhase("mnemopi.recall", () => flattenAgentMessages(messages));
 		const lastUser = flat.findLast(message => message.role === "user");
@@ -935,7 +981,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 	}
 
 	async maybeRetainOnAgentEnd(_messages: AgentMessage[]): Promise<void> {
-		if (!this.config.autoRetain || this.aliasOf) return;
+		if (!this.config.autoRetain || this.aliasOf || this.config.scoping === "project-bound") return;
 		const userTurns = withLoopPhase("mnemopi.retain", () => {
 			this.#restoreRetainedTurnCursor();
 			// Cheap gate first: most agent_end events are not retain turns, so skip text extraction.
@@ -953,7 +999,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 	}
 
 	async forceRetainCurrentSession(options: { extract?: boolean } = {}): Promise<void> {
-		if (this.aliasOf) return;
+		if (this.aliasOf || this.config.scoping === "project-bound") return;
 		const flat = withLoopPhase("mnemopi.retain", () => extractMessages(this.session.sessionManager.getEntries()));
 		const userTurns = withLoopPhase("mnemopi.retain", () => {
 			this.#restoreRetainedTurnCursor();
@@ -972,6 +1018,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		sourceId: string,
 		options: { extract?: boolean; retainedThroughUserTurn?: number } = {},
 	): Promise<void> {
+		if (this.config.scoping === "project-bound") return;
 		// Label this body's transcript formatting and synchronous remember() work;
 		// callers label their preceding cursor and history extraction.
 		return withLoopPhase("mnemopi.retain", () => {
@@ -1111,7 +1158,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 	 * error cannot make the backend inert.
 	 */
 	promoteEligibleWorkingMemory(): void {
-		if (this.aliasOf) return;
+		if (this.aliasOf || this.config.scoping === "project-bound") return;
 		const scoped = this.#local();
 		for (const memory of scoped.owned) {
 			try {
@@ -1164,7 +1211,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		}
 		for (const memory of this.#local().owned) {
 			await memory.flushExtractions();
-			if (options.sleep === false) continue;
+			if (options.sleep === false || this.config.scoping === "project-bound") continue;
 			if (options.full) {
 				memory.sleepAllSessions(false);
 			} else {
@@ -1214,7 +1261,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		if (this.aliasOf) return;
-		const scoped = this.#local();
+		const scoped = this.#scoped!;
 		const closeOwned = (): void => {
 			for (const memory of scoped.owned) memory.close();
 		};
@@ -1420,6 +1467,10 @@ export function openBankMemory(config: MnemopiBackendConfig, bank: string, optio
 }
 
 function resolveBankDbPath(config: MnemopiBackendConfig, bank: string): string {
+	if (config.scoping === "project-bound") {
+		const { BankManager } = requireMnemopiCore();
+		return new BankManager(dirname(config.dbPath)).getBankDbPath(bank);
+	}
 	const sharedBank = config.globalBank ?? config.baseBank ?? "default";
 	if (bank === sharedBank) return config.dbPath;
 	const { BankManager } = requireMnemopiCore();

@@ -235,7 +235,11 @@ import type { IrcMessage } from "../irc/irc-types";
 import type { JobWidgetEntry } from "../tools/details/job-widget";
 import type { DaemonCompletionEvent } from "../daemon/protocol";
 import { MEMORY_RECALL_CHANGES_MESSAGE_TYPE } from "../memory-backend/recall-entry";
+import { cfgMemoryBackend } from "../memory-backend/settings";
 import { shutdownMnemopiEmbedClient } from "../mnemopi/embed-client";
+import { ProjectBindingDetector, projectRootsInPrompt, resolveProjectRoot } from "../mnemopi/project-binding";
+import { cfgMnemopiProjectExclude, cfgMnemopiProjectRoots, cfgMnemopiScoping } from "../mnemopi/settings";
+import type { ProjectBinding } from "./session-entries";
 import { getMnemopiSessionState, type MnemopiSessionState, setMnemopiSessionState } from "../mnemopi/state";
 import { MAGIC_KEYWORDS, type MagicKeywordContext, type MagicKeywordId } from "../modes/magic-keywords";
 import { containsMagicKeyword } from "./magic-keywords";
@@ -1682,6 +1686,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#branchPromptCacheScan: BranchPromptCacheScan | undefined;
 	#hindsightSessionState: HindsightSessionState | undefined = undefined;
 	readonly #memory: SessionMemory;
+	#projectBindingDetector: ProjectBindingDetector | undefined;
+	#projectBindingDirty = false;
+	#projectBindingPersistence: Promise<void> = Promise.resolve();
+	#projectBindingPrompt = "";
 	readonly rawSseDebugBuffer: RawSseDebugBuffer;
 
 	#resetPromptMaintenanceState(): void {
@@ -2889,6 +2897,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			memoryTaskDepth: config.memoryTaskDepth,
 			createMemoryTools: config.createMemoryTools,
 		});
+		this.addDisposer(this.agent.addBeforeModelCallHook(async signal => {
+			if (!this.#projectBindingDirty) return;
+			this.#projectBindingDirty = false;
+			await this.#projectBindingPersistence;
+			if (this.sessionManager.getProjectBinding()?.state === "bound") {
+				await this.#memory.applyMemoryBackend({ retainMnemopi: false });
+				const state = this.getMnemopiSessionState();
+				const prepared = await state?.beforeAgentStartPrompt(this.#projectBindingPrompt, signal);
+				if (this.sessionManager.getProjectBinding()?.state === "bound" && prepared?.commit()) {
+					await this.#tools.refreshBaseSystemPrompt();
+				}
+			} else {
+				await this.#memory.applyMemoryBackend({ retainMnemopi: false });
+			}
+		}));
 		// Resolve the wire service-tier per request so the Fireworks Priority
 		// toggle scopes priority to Fireworks alone, without mutating the shared
 		// session `serviceTier` that drives `/fast` and OpenAI/Anthropic priority.
@@ -4029,6 +4052,60 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	getMnemopiSessionState(): MnemopiSessionState | undefined {
 		return getMnemopiSessionState(this);
+	}
+
+	async initializeProjectBinding(fresh = false): Promise<void> {
+		if (cfgMemoryBackend.get(this.settings) !== "mnemopi" || cfgMnemopiScoping.get(this.settings) !== "project-bound") return;
+		let binding = this.sessionManager.getProjectBinding();
+		if (!binding) {
+			if (!fresh) return;
+			const root = resolveProjectRoot(
+				this.sessionManager.getCwd(),
+				cfgMnemopiProjectRoots.get(this.settings),
+				cfgMnemopiProjectExclude.get(this.settings),
+			);
+			binding = root ? { state: "bound", root } : { state: "pending" };
+			await this.sessionManager.setProjectBinding(binding);
+		}
+		this.#projectBindingDetector = new ProjectBindingDetector(binding);
+	}
+
+	async #adoptBranchedProjectBinding(fresh: boolean): Promise<void> {
+		if (!this.#projectBindingDetector && !this.sessionManager.getProjectBinding()) return;
+		this.getMnemopiSessionState()?.invalidateProjectBinding();
+		this.#projectBindingDetector = undefined;
+		this.#projectBindingDirty = false;
+		await this.initializeProjectBinding(fresh);
+		await this.#memory.applyMemoryBackend({ retainMnemopi: false });
+	}
+
+	#updateProjectBinding(previous: ProjectBinding | undefined): void {
+		const binding = this.#projectBindingDetector?.binding;
+		if (!binding || binding === previous) return;
+		if (binding.state === "ambiguous") this.getMnemopiSessionState()?.invalidateProjectBinding();
+		this.#projectBindingDirty = true;
+		this.#projectBindingPersistence = this.sessionManager.setProjectBinding(binding).catch(error => {
+			this.getMnemopiSessionState()?.invalidateProjectBinding();
+			if (this.#projectBindingDetector) this.#projectBindingDetector.binding = { state: "ambiguous" };
+			void this.sessionManager.setProjectBinding({ state: "ambiguous" }).catch(() => {});
+			logger.warn("Project binding persistence failed; memory disabled", { error: String(error) });
+		});
+	}
+
+	observeProjectFile(file: string): void {
+		const detector = this.#projectBindingDetector;
+		if (!detector || detector.binding.state === "ambiguous") return;
+		try {
+			const real = fs.realpathSync(file);
+			if (!fs.statSync(real).isFile()) return;
+			const root = resolveProjectRoot(file, cfgMnemopiProjectRoots.get(this.settings), cfgMnemopiProjectExclude.get(this.settings));
+			if (!root) return;
+			const previous = detector.binding;
+			detector.observe(real, root);
+			this.#updateProjectBinding(previous);
+		} catch {
+			// A file removed after the tool completed is not evidence.
+		}
 	}
 
 	/** TTSR manager for time-traveling stream rules */
@@ -10600,6 +10677,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			(!this.#isDisposed || alreadyDisposing) &&
 			!signal?.aborted;
 		const cancelled = { toolCommandDelivery: { catalog: false, routes: false }, commit: () => undefined };
+		this.#projectBindingPrompt = prompt;
+		if (this.#projectBindingDetector) {
+			const previous = this.#projectBindingDetector.binding;
+			this.#projectBindingDetector.hint(projectRootsInPrompt(prompt, cfgMnemopiProjectRoots.get(this.settings), cfgMnemopiProjectExclude.get(this.settings), this.sessionManager.getCwd()));
+			this.#updateProjectBinding(previous);
+			if (this.#projectBindingDirty && this.#projectBindingDetector.binding.state === "ambiguous") {
+				await this.#projectBindingPersistence;
+				await this.#memory.applyMemoryBackend({ retainMnemopi: false });
+				this.#projectBindingDirty = false;
+			}
+		}
 		const laps = new Laps();
 		if (this.hasPendingDeferredExtensions) await this.loadDeferredExtensions();
 		laps.lap("extensionsMs");
@@ -13875,10 +13963,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				} else {
 					await this.sessionManager.flush();
 				}
+				if (this.#projectBindingDetector) this.getMnemopiSessionState()?.invalidateProjectBinding();
+				this.#projectBindingDetector = undefined;
 				await this.sessionManager.newSession({
 					...options,
 					additionalDirectories: cfgWorkspaceAdditionalDirectories.get(this.settings),
 				});
+				await this.initializeProjectBinding(true);
 				await this.#secrets.load([]);
 				this.#restoreSamplingOverrides();
 				this.ttsrManager?.resetSession();
@@ -13899,6 +13990,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#freshProviderSessionId = undefined;
 			this.#clearInheritedProviderPromptCacheKey();
 			this.#syncAgentSessionId();
+			if (this.sessionManager.getProjectBinding()) await this.#memory.applyMemoryBackend({ retainMnemopi: false });
 			await this.#prewalk.resetForNewSession(this.#agentKind === "main" && cfgPrewalkEnabled.get(this.settings));
 			// Re-apply the configured selector so the new session does not inherit
 			// the previous session's auto-classified effort: auto stays auto but
@@ -15989,6 +16081,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 			if (switchingToDifferentSession) {
 				await this.#memory.resetContextForNewTranscript();
+				if (this.#projectBindingDetector || this.sessionManager.getProjectBinding()) {
+					this.getMnemopiSessionState()?.invalidateProjectBinding();
+					const binding = this.sessionManager.getProjectBinding();
+					this.#projectBindingDetector = binding ? new ProjectBindingDetector(binding) : undefined;
+					this.#projectBindingDirty = false;
+					await this.#memory.applyMemoryBackend({ retainMnemopi: false });
+				}
 			}
 			// The switch has committed: a rolled-back one must not write the target's journal.
 			this.#persistRebuiltEvalStateContext(this.agent.state.messages);
@@ -16323,6 +16422,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#syncAgentSessionId();
 			this.#memory.rekeyForCurrentSessionId();
 			await this.#memory.resetContextForNewTranscript();
+			await this.#adoptBranchedProjectBinding(!leafId);
 
 			// Reload messages from entries (works for both file and in-memory mode)
 			const sessionContext = this.buildDisplaySessionContext();
@@ -16459,6 +16559,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#syncAgentSessionId();
 			this.#memory.rekeyForCurrentSessionId();
 			await this.#memory.resetContextForNewTranscript();
+			await this.#adoptBranchedProjectBinding(false);
 
 			const sessionContext = this.buildDisplaySessionContext();
 

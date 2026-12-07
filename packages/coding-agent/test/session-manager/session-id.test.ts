@@ -44,4 +44,22 @@ describe("SessionManager session ids", () => {
 		expect(session.getSessionId()).toBe("existing-session-id");
 		expect(session.getHeader()?.id).toBe("existing-session-id");
 	});
+
+	it("exposes a detached project binding from the persisted header", async () => {
+		using tempDir = TempDir.createSync("@pi-session-binding-open-");
+		const file = await writeJsonl(path.join(tempDir.path(), "bound.jsonl"), [
+			{
+				type: "session",
+				id: "bound-session",
+				timestamp: new Date().toISOString(),
+				cwd: tempDir.path(),
+				projectBinding: { state: "bound", root: tempDir.path() },
+			},
+		]);
+		const session = await SessionManager.open(file, tempDir.path());
+		const binding = session.getProjectBinding();
+		expect(binding).toEqual({ state: "bound", root: tempDir.path() });
+		if (binding?.state === "bound") binding.root = "/different";
+		expect(session.getProjectBinding()).toEqual({ state: "bound", root: tempDir.path() });
+	});
 });

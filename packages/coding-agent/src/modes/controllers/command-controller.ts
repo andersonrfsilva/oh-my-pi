@@ -41,6 +41,7 @@ import {
 	summarizeMentalModel,
 } from "../../hindsight";
 import { memoryStatsUnavailableMessage, resolveMemoryBackend } from "../../memory-backend";
+import { accessExplicitGeneralMemory } from "../../mnemopi/backend";
 import { jobDisplayLabel } from "../../async/job-label";
 import { promptCacheDetails } from "../view-model/status-line/prompt-cache";
 import { type MoveOverlayResult } from "../view-model/overlays/move-overlay";
@@ -1110,6 +1111,33 @@ export class CommandController {
 		const agentDir = this.ctx.settings.getAgentDir();
 		const backend = await resolveMemoryBackend(this.ctx.settings);
 
+		if ((action === "retain" || action === "recall") && /^--general(?:\s|$)/.test(argumentText.slice(action.length).trim())) {
+			const content = argumentText.slice(action.length).trim().slice("--general".length).trim();
+			try {
+				if (!content) throw new Error(`Usage: /memory ${action} --general <text>`);
+				const result = await accessExplicitGeneralMemory(this.ctx.session, agentDir, action, content);
+				if (action === "recall") this.#showMarkdownPanel("General Memory", result);
+				else this.ctx.showStatus(result);
+			} catch (error) {
+				this.ctx.showError(`General memory ${action} failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			return;
+		}
+
+		if (action === "retain") {
+			const content = argumentText.slice(action.length).trim();
+			try {
+				if (!content) throw new Error("Usage: /memory retain <fact>");
+				const state = this.ctx.session.getMnemopiSessionState();
+				if (!state) throw new Error("Mnemopi backend is not initialised for this session.");
+				state.rememberHumanFact(content);
+				this.ctx.showStatus("Memory fact stored.");
+			} catch (error) {
+				this.ctx.showError(`Memory retain failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			return;
+		}
+
 		if (action === "view") {
 			const payload = await backend.buildDeveloperInstructions(
 				agentDir,
@@ -1193,7 +1221,7 @@ export class CommandController {
 			return;
 		}
 
-		this.ctx.showError("Usage: /memory <view|stats|diagnose|clear|reset|enqueue|rebuild|queue|sync|mm ...>");
+		this.ctx.showError("Usage: /memory <view|stats|diagnose|clear|reset|retain|enqueue|rebuild|queue|sync|mm ...>");
 	}
 
 	async #handleMentalModelsSubcommand(argumentText: string): Promise<void> {

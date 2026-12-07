@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { type ApiKeyResolver, completeSimple, retryTransientCompletion } from "@oh-my-pi/pi-ai";
 import { hostMatchesUrl } from "@oh-my-pi/pi-catalog/hosts";
 import { clampThinkingLevelForModel } from "@oh-my-pi/pi-catalog/model-thinking";
@@ -19,6 +20,7 @@ import type {
 	MemoryBackendStatus,
 	MemoryPromptPreparation,
 } from "../memory-backend/types";
+import { redactMemorySecrets } from "../memory-backend/redact";
 import memoryConsolidationPrompt from "../prompts/system/memory-consolidation-system.md" with { type: "text" };
 import memoryExtractionPrompt from "../prompts/system/memory-extraction-system.md" with { type: "text" };
 import type { AgentSession } from "../session/agent-session";
@@ -49,7 +51,7 @@ import {
 } from "./state";
 
 import { cfgMemoryBackend } from "../memory-backend/settings";
-import { cfgMnemopiInjectionTokenLimit } from "./settings";
+import { cfgMnemopiInjectionTokenLimit, cfgMnemopiScoping } from "./settings";
 
 // `/diagnose` is the only user of this subpath; load it lazily alongside the
 // loaders in ./state to keep mnemopi off the CLI startup module graph.
@@ -98,9 +100,9 @@ async function installMnemopiState(
 		sessionId: session.sessionId,
 		config,
 		session,
-		hasRecalledForFirstTurn: inherited?.hasRecalledForFirstTurn,
+		hasRecalledForFirstTurn: config.scoping === "project-bound" ? false : inherited?.hasRecalledForFirstTurn,
 	});
-	state.lastRecallSnippet = inherited?.lastRecallSnippet;
+	if (config.scoping !== "project-bound") state.lastRecallSnippet = inherited?.lastRecallSnippet;
 	const previous = setMnemopiSessionState(session, state);
 	await previous?.dispose();
 	try {
@@ -116,12 +118,47 @@ async function installMnemopiState(
 	}
 }
 
+/** Explicit human command only: this database is never part of project recall. */
+export async function accessExplicitGeneralMemory(
+	session: AgentSession,
+	agentDir: string,
+	action: "retain" | "recall",
+	text: string,
+): Promise<string> {
+	const sessionId = session.sessionId;
+	if (cfgMemoryBackend.get(session.settings) !== "mnemopi" || cfgMnemopiScoping.get(session.settings) !== "project-bound") {
+		throw new Error("Explicit general memory requires project-bound Mnemopi.");
+	}
+	await Promise.all([loadMnemopi(), loadMnemopiCore()]);
+	if (session.sessionId !== sessionId || cfgMemoryBackend.get(session.settings) !== "mnemopi" ||
+		cfgMnemopiScoping.get(session.settings) !== "project-bound") throw new Error("Memory session changed.");
+	const config = loadMnemopiConfig(session.settings, agentDir, "/");
+	config.dbPath = join(dirname(config.dbPath), "explicit-general-v1", "mnemopi.db");
+	config.scoping = "global";
+	config.bank = "explicit-general-v1";
+	config.globalBank = config.bank;
+	const memory = openBankMemory(config, config.bank, { reconcile: false });
+	try {
+		if (action === "retain") {
+			memory.remember(redactMemorySecrets(text), { source: "coding-agent-human", scope: "bank", extract: false, veracity: "stated", memoryType: "fact" });
+			return "Memory fact stored.";
+		}
+		const results = await memory.recallEnhanced(text, config.recallLimit, { includeFacts: true, channelId: config.bank });
+		if (session.sessionId !== sessionId || cfgMemoryBackend.get(session.settings) !== "mnemopi" ||
+			cfgMnemopiScoping.get(session.settings) !== "project-bound") throw new Error("Memory session changed.");
+		return results.map(result => `- ${result.content}`).join("\n") || "No relevant memories found.";
+	} finally {
+		memory.close();
+	}
+}
+
 export const mnemopiBackend: MemoryBackend = {
 	id: "mnemopi",
 
 	async start(options: MemoryBackendStartOptions): Promise<void> {
 		const { session, settings, agentDir, modelRegistry } = options;
 		const sessionId = session.sessionId;
+		const scoping = cfgMnemopiScoping.get(settings);
 		if (!sessionId) return;
 
 		if (options.taskDepth > 0) {
@@ -142,6 +179,8 @@ export const mnemopiBackend: MemoryBackend = {
 		}
 
 		try {
+			const binding = scoping === "project-bound" ? session.sessionManager.getProjectBinding() : undefined;
+			if (scoping === "project-bound" && binding?.state !== "bound") return;
 			const config = await loadMnemopiConfigWithProviders(
 				settings,
 				agentDir,
@@ -151,6 +190,11 @@ export const mnemopiBackend: MemoryBackend = {
 				session,
 			);
 			await Promise.all([loadMnemopi(), loadMnemopiCore()]);
+			if (session.sessionId !== sessionId || cfgMnemopiScoping.get(session.settings) !== scoping) return;
+			if (scoping === "project-bound") {
+				const current = session.sessionManager.getProjectBinding();
+				if (binding?.state !== "bound" || current?.state !== "bound" || current.root !== binding.root) return;
+			}
 			await installMnemopiState(session, config, getMnemopiSessionStateFromParent(options));
 		} catch (error) {
 			logger.warn("Mnemopi: backend startup failed; memory backend inert.", { error: String(error) });
@@ -182,9 +226,21 @@ export const mnemopiBackend: MemoryBackend = {
 	},
 
 	async clear(agentDir, _cwd, session): Promise<void> {
+		if (session && cfgMnemopiScoping.get(session.settings) === "project-bound") {
+			const state = getMnemopiSessionState(session);
+			if (session.sessionManager.getProjectBinding()?.state !== "bound" || !state || state.aliasOf) {
+				throw new Error("Project-bound clear requires an authorized parent session");
+			}
+			state.getScopedStats();
+		}
 		const previous = session ? setMnemopiSessionState(session, undefined) : undefined;
+		const boundRoot = previous?.config.scoping === "project-bound" ? previous.config.projectRoot : undefined;
 		await previous?.dispose({ consolidate: false });
 		const config = previous?.config ?? (session ? loadMnemopiConfig(session.settings, agentDir) : undefined);
+		if (boundRoot) {
+			const binding = session?.sessionManager.getProjectBinding();
+			if (binding?.state !== "bound" || binding.root !== boundRoot) throw new Error("Project-bound memory is no longer authorized");
+		}
 		if (!config) return;
 		await loadMnemopiCore();
 		// Close the cached default Mnemopi instance so its SQLite handle doesn't
@@ -195,10 +251,18 @@ export const mnemopiBackend: MemoryBackend = {
 		// taskDepth > 0). resetMemoryForTests is re-exported identically from core.
 		requireMnemopiCore().resetMemoryForTests();
 		await Bun.sleep(0);
+		if (boundRoot) {
+			const binding = session?.sessionManager.getProjectBinding();
+			if (binding?.state !== "bound" || binding.root !== boundRoot) throw new Error("Project-bound memory is no longer authorized");
+		}
 		await removeDbFiles(getMnemopiScopedDbPaths(config));
 		if (!session?.sessionId || previous?.aliasOf || cfgMemoryBackend.get(session.settings) !== "mnemopi") return;
 		try {
 			await Promise.all([loadMnemopi(), loadMnemopiCore()]);
+			if (boundRoot) {
+				const binding = session.sessionManager.getProjectBinding();
+				if (binding?.state !== "bound" || binding.root !== boundRoot) return;
+			}
 			await installMnemopiState(session, config);
 		} catch (error) {
 			logger.warn("Mnemopi: clear rehydrate failed; memory backend inert.", { error: String(error) });
@@ -206,6 +270,7 @@ export const mnemopiBackend: MemoryBackend = {
 	},
 
 	async enqueue(agentDir, _cwd, session): Promise<void> {
+		if (session && cfgMnemopiScoping.get(session.settings) === "project-bound") return;
 		try {
 			let state = getMnemopiSessionState(session);
 			if (!state && session?.sessionId) {
@@ -235,9 +300,15 @@ export const mnemopiBackend: MemoryBackend = {
 
 	async diagnose(agentDir, _cwd, session): Promise<string | undefined> {
 		const state = getMnemopiSessionState(session);
+		if (state?.config.scoping === "project-bound") state.getScopedStats();
+		if (session && cfgMnemopiScoping.get(session.settings) === "project-bound" && !state) return undefined;
 		const config = state?.config ?? (session ? loadMnemopiConfig(session.settings, agentDir) : undefined);
 		if (!config) return undefined;
 		const [{ inspectDatabase }] = await Promise.all([loadMnemopiDiagnose(), loadMnemopiCore()]);
+		if (config.scoping === "project-bound") {
+			if (getMnemopiSessionState(session) !== state || !state) return undefined;
+			state.getScopedStats();
+		}
 		const banks = getMnemopiScopedBanks(config);
 		const dbPaths = getMnemopiScopedDbPaths(config);
 		const summaries = withLoopPhase("mnemopi.stats", () =>
@@ -355,6 +426,7 @@ function collectBankStats(agentDir: string, session: AgentSession | undefined): 
 	const state = getMnemopiSessionState(session);
 	if (state) return withLoopPhase("mnemopi.open", () => state.getScopedStats());
 	if (!session) return [];
+	if (cfgMnemopiScoping.get(session.settings) === "project-bound") return [];
 	const config = loadMnemopiConfig(session.settings, agentDir);
 	const owned = withLoopPhase("mnemopi.open", () =>
 		getMnemopiScopedBanks(config).map(bank => ({ bank, memory: openBankMemory(config, bank, { reconcile: false }) })),
@@ -469,7 +541,8 @@ async function loadMnemopiConfigWithProviders(
 	usageLedger: Partial<ModelUsageLedger>,
 	session: AgentSession,
 ): Promise<MnemopiBackendConfig> {
-	const config = loadMnemopiConfig(settings, agentDir);
+	const binding = cfgMnemopiScoping.get(settings) === "project-bound" ? session.sessionManager.getProjectBinding() : undefined;
+	const config = loadMnemopiConfig(settings, agentDir, binding?.state === "bound" ? binding.root : undefined);
 	config.providerOptions = await resolveMnemopiProviderOptions(
 		config,
 		settings,

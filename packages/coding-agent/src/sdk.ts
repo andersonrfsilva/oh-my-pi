@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { ChangeJournal } from "./commit/selective/journal";
 import { createCommitPrelude } from "./commit/selective/prelude-definition";
@@ -2304,6 +2305,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		(await logger.time("sessionManager", async () =>
 			SessionManager.create(cwd, await SessionManager.getDefaultSessionDirAsync(cwd, agentDir)),
 		));
+	const initialFile = sessionManager.getSessionFile();
+	const freshProjectBinding = sessionManager.getEntries().length === 0 && (!initialFile || !existsSync(initialFile));
 	const configuredDirs = options.additionalDirectories
 		? options.additionalDirectories
 		: cfgWorkspaceAdditionalDirectories.get(settings);
@@ -4266,6 +4269,21 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// unwrapped native execute (inheriting the caller's already-granted approval, not re-gating).
 		for (const [name, tool] of toolRegistry) {
 			nativeToolsByName.set(name, tool);
+		}
+		// Observe only the actual native implementations, never an extension with the same name.
+		if (taskDepth === 0) {
+			for (const name of ["read", "write"]) {
+				const tool = nativeToolsByName.get(name);
+				if (!tool) continue;
+				const execute = tool.execute;
+				tool.execute = async (...args) => {
+					const result = await execute.apply(tool, args);
+					const source = result.details?.meta?.source;
+					const resolvedPath = result.details?.resolvedPath ?? (source?.type === "path" ? source.value : undefined);
+					if (hasSession && typeof resolvedPath === "string") session.observeProjectFile(resolvedPath);
+					return result;
+				};
+			}
 		}
 		if (!restrictToolNames && !toolRegistry.has("goal") && cfgGoalEnabled.get(settings)) {
 			const goalTool = await logger.time("createTools:goal:session", HIDDEN_TOOLS.goal, toolSession);
@@ -6715,8 +6733,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// `learn`/`manage_skill` on the same setting, and captures resolve those
 		// tools per run. The subscription lives for the session's lifetime; the
 		// reference is intentionally discarded (the listener retains it).
+		if (!restrictToolNames && taskDepth === 0) await session.initializeProjectBinding(freshProjectBinding);
 		if (!restrictToolNames) {
-			if (cfgAutolearnEnabled.get(settings) && taskDepth === 0) {
+			if ((cfgAutolearnEnabled.get(settings) || session.sessionManager.getProjectBinding()) && taskDepth === 0) {
 				await logger.time("startMemoryStartupTask", startMemoryBackend);
 			} else {
 				void logger.time("startMemoryStartupTask", startMemoryBackend);

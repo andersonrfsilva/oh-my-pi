@@ -36,7 +36,7 @@ import {
 
 export type MnemopiLlmMode = "none" | "smol" | "remote";
 
-export type MnemopiScoping = "global" | "per-project" | "per-project-tagged";
+export type MnemopiScoping = "global" | "per-project" | "per-project-tagged" | "project-bound";
 
 export type MnemopiProviderOptions = Pick<
 	MnemopiOptions,
@@ -51,6 +51,7 @@ export interface MnemopiBackendConfig {
 	retainBank?: string;
 	recallBanks?: readonly string[];
 	scoping?: MnemopiScoping;
+	projectRoot?: string;
 	autoRecall: boolean;
 	autoRetain: boolean;
 	polyphonicRecall: boolean;
@@ -69,7 +70,7 @@ export interface MnemopiBackendConfig {
 	llmModel?: string;
 }
 
-export function loadMnemopiConfig(settings: Settings, agentDir: string): MnemopiBackendConfig {
+export function loadMnemopiConfig(settings: Settings, agentDir: string, projectRoot?: string): MnemopiBackendConfig {
 	const configuredDbPath = cfgMnemopiDbPath.get(settings);
 	const cwd = settings.getCwd();
 	const scoping = cfgMnemopiScoping.get(settings);
@@ -77,9 +78,14 @@ export function loadMnemopiConfig(settings: Settings, agentDir: string): Mnemopi
 	const dbPath = configuredDbPath?.trim()
 		? expandTilde(configuredDbPath.trim()).replaceAll("/", path.sep)
 		: path.join(getMemoriesDir(agentDir), "mnemopi", "mnemopi.db");
-	const scope = computeMnemopiBankScope(cfgMnemopiBank.get(settings), cwd, scoping);
+	if (scoping === "project-bound" && !projectRoot) {
+		throw new Error("Project-bound memory requires an authorized project binding");
+	}
+	const scope = computeMnemopiBankScope(cfgMnemopiBank.get(settings), projectRoot ?? cwd, scoping);
 	const recallBanks =
-		scoping === "global" ? scope.recallBanks : extendRecallWithLegacyBanks(scope.recallBanks, dbPath, cwd);
+		scoping === "global" || scoping === "project-bound"
+			? scope.recallBanks
+			: extendRecallWithLegacyBanks(scope.recallBanks, dbPath, cwd);
 	const llmMode = cfgMnemopiLlmMode.get(settings);
 	const embeddingOverride = cfgMnemopiEmbeddingModel.get(settings);
 	const embeddingVariant = cfgMnemopiEmbeddingVariant.get(settings);
@@ -97,8 +103,9 @@ export function loadMnemopiConfig(settings: Settings, agentDir: string): Mnemopi
 		retainBank: scope.retainBank,
 		recallBanks,
 		scoping,
+		projectRoot: scoping === "project-bound" ? projectRoot : undefined,
 		autoRecall: cfgMnemopiAutoRecall.get(settings),
-		autoRetain: cfgMnemopiAutoRetain.get(settings),
+		autoRetain: scoping !== "project-bound" && cfgMnemopiAutoRetain.get(settings),
 		polyphonicRecall: cfgMnemopiPolyphonicRecall.get(settings),
 		enhancedRecall: cfgMnemopiEnhancedRecall.get(settings),
 		proactiveLinking: cfgMnemopiProactiveLinking.get(settings),
@@ -189,6 +196,9 @@ export function computeMnemopiBankScope(
 				retainBank: project,
 				recallBanks: project === globalBank ? [project] : [project, globalBank],
 			};
+		case "project-bound":
+			const boundBank = limitBankName(`v1-${project}`);
+			return { baseBank: boundBank, bank: boundBank, globalBank: boundBank, retainBank: boundBank, recallBanks: [boundBank] };
 	}
 }
 

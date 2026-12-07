@@ -982,6 +982,7 @@ export type ReadonlySessionManager = Pick<
 	| "getLabel"
 	| "getBranch"
 	| "getHeader"
+	| "getProjectBinding"
 	| "getEntries"
 	| "getTree"
 	| "getUsageStatistics"
@@ -2977,6 +2978,8 @@ export class SessionManager {
 			titleSource: this.#header.titleSource ?? this.#titleSource,
 			timestamp,
 			cwd: this.#cwd,
+			projectBinding: this.#header.projectBinding,
+			projectBindingTransition: this.#header.projectBindingTransition,
 			origin: this.#origin,
 			additionalDirectories: this.#additionalDirectories.length > 0 ? [...this.#additionalDirectories] : undefined,
 			parentSession: parentSessionId,
@@ -4535,6 +4538,20 @@ export class SessionManager {
 		return this.#header;
 	}
 
+	getProjectBinding(): SessionHeader["projectBinding"] {
+		const binding = this.#header.projectBinding;
+		return binding && { ...binding };
+	}
+
+	async setProjectBinding(binding: NonNullable<SessionHeader["projectBinding"]>): Promise<void> {
+		this.#header.projectBinding = { ...binding };
+		const revision = (this.#header.projectBindingTransition?.revision ?? 0) + 1;
+		const entryId = this.appendCustomEntry("project_binding_transition", { binding, revision });
+		this.#header.projectBindingTransition = { revision, entryId };
+		this.#rewriteRequired = true;
+		if (this.#persist && this.#sessionFile && this.#shouldHaveSessionFile()) await this.#rewriteAtomically();
+	}
+
 	static getInheritedProviderPromptCacheKey(header: SessionHeader | undefined): string | undefined {
 		return header?.taskPromptCacheKey !== undefined ? undefined : (header?.providerPromptCacheKey ?? header?.id);
 	}
@@ -4714,6 +4731,11 @@ export class SessionManager {
 			entriesToKeep.push(entry.activeLeafId === undefined ? entry : { ...entry, activeLeafId: undefined });
 		}
 		const keptIds = new Set(entriesToKeep.map(entry => entry.id));
+		const bindingEntry = entriesToKeep.findLast(entry => entry.type === "custom" && entry.customType === "project_binding_transition");
+		const bindingData = bindingEntry?.type === "custom" ? bindingEntry.data as { binding?: SessionHeader["projectBinding"]; revision?: number } : undefined;
+		const branchBinding = bindingData?.binding;
+		const validBranchBinding = branchBinding?.state === "pending" || branchBinding?.state === "ambiguous" ||
+			(branchBinding?.state === "bound" && typeof branchBinding.root === "string" && path.isAbsolute(branchBinding.root));
 		const labelsToCarry: Array<{ targetId: string; label: string }> = [];
 		for (const [targetId, label] of this.#index.labelsInEffect()) {
 			if (keptIds.has(targetId)) labelsToCarry.push({ targetId, label });
@@ -4729,6 +4751,12 @@ export class SessionManager {
 			id: newSessionId,
 			timestamp,
 			cwd: this.#cwd,
+			projectBinding: this.#header.projectBinding
+				? validBranchBinding ? branchBinding : { state: "pending" }
+				: undefined,
+			projectBindingTransition: validBranchBinding && bindingEntry && typeof bindingData?.revision === "number"
+				? { revision: bindingData.revision, entryId: bindingEntry.id }
+				: undefined,
 			origin: this.#origin,
 			title: this.#sessionName,
 			titleSource: this.#titleSource,
@@ -4921,6 +4949,8 @@ export class SessionManager {
 		);
 		manager.#header.title = sourceHeader?.title;
 		manager.#header.titleSource = sourceHeader?.titleSource;
+		manager.#header.projectBinding = sourceHeader?.projectBinding;
+		manager.#header.projectBindingTransition = sourceHeader?.projectBindingTransition;
 		// A reset makes everything copied the parent's; a plain copy keeps the source's own inherited prefix.
 		manager.#header.inheritedThroughEntryId = options?.resetInheritedCost
 			? history.at(-1)?.id

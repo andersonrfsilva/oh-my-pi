@@ -451,6 +451,27 @@ afterAll(async () => {
 });
 
 describe("MemoryProtocolHandler — mnemopi bridge (issue #4443)", () => {
+	it("never exposes project-bound banks through contextless lookup", async () => {
+		const { state } = mnemopiFixture();
+		await using dir = await TempDir.create("@memory-bound-url-");
+		const root = "/projects/bound";
+		const session = {
+			sessionId: "bound-url",
+			sessionManager: { getCwd: () => root, getSessionId: () => "bound-url", getProjectBinding: () => ({ state: "bound", root }) },
+			settings: Settings.isolated({ "memory.backend": "mnemopi", "mnemopi.scoping": "project-bound" }),
+		} as unknown as AgentSession;
+		const config = { ...state.config, scoping: "project-bound" as const, projectRoot: root, dbPath: dir.join("mnemopi.db"), bank: "bound", retainBank: "bound", recallBanks: ["bound"], globalBank: "bound" };
+		const bound = new MnemopiSessionState({ sessionId: "bound-url", config, session });
+		setMnemopiSessionState(session, bound);
+		registerSession("bound-url", session);
+		try {
+			const id = bound.rememberHumanFact("private project canary");
+			await expect(InternalUrlRouter.instance().resolve(`memory://${id}`)).rejects.toThrow();
+		} finally {
+			await bound.dispose({ consolidate: false });
+		}
+	});
+
 	it("resolves memory://<id> to the full mnemopi memory row", async () => {
 		const { state } = mnemopiFixture();
 		const head = "Decision record: the deploy pipeline uses blue-green cutover. ";

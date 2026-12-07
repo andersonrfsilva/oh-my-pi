@@ -117,6 +117,11 @@ export class ToolContextSessionView implements ReadonlySessionManager {
 		return this.#wire.header;
 	}
 
+	getProjectBinding(): SessionHeader["projectBinding"] {
+		const binding = this.#wire.header?.projectBinding;
+		return binding && { ...binding };
+	}
+
 	ensureOnDisk(): Promise<void> {
 		return this.#wire.ensureOnDisk();
 	}

@@ -99,9 +99,10 @@ function startProcess(
 		subscribe: () => () => {},
 		refreshBaseSystemPrompt: async () => {},
 	};
+	const binding = sessionManager.getProjectBinding();
 	const state = new MnemopiSessionState({
 		sessionId: session.sessionId,
-		config: loadMnemopiConfig(settings, storeDir.path()),
+		config: loadMnemopiConfig(settings, storeDir.path(), binding?.state === "bound" ? binding.root : undefined),
 		session: session as never,
 		automaticRecallJudge,
 	});
@@ -904,5 +905,28 @@ describe("Hindsight recall across a resume", () => {
 			const state = startHindsight(await SessionManager.open(sessionFile, sessions), bankId, "gamma-3", scope);
 			expect(await hindsightFirstTurn(state)).toContain("gamma-3");
 		}
+	});
+});
+
+describe("project-bound transcript retention", () => {
+	it("never retains transcripts through lifecycle or direct retention paths", async () => {
+		const dir = tempDir();
+		const session = newSession(dir);
+		session.appendMessage({ role: "user", content: "private transcript", timestamp: Date.now() });
+		await session.setProjectBinding({ state: "bound", root: dir.path() });
+		const state = startProcess(dir, session, { "mnemopi.scoping": "project-bound", "mnemopi.autoRetain": true, "mnemopi.retainEveryNTurns": 1 });
+		const sleep = vi.spyOn(state.memory, "sleep");
+		const sleepAll = vi.spyOn(state.memory, "sleepAllSessions");
+		const remember = vi.spyOn(state, "rememberInScope");
+		await state.maybeRetainOnAgentEnd([]);
+		await state.forceRetainCurrentSession();
+		await state.retainMessages([{ role: "user", content: "private transcript" }], "test");
+		state.promoteEligibleWorkingMemory();
+		await state.consolidate({ full: true, retain: true });
+		expect(sleep).not.toHaveBeenCalled();
+		expect(sleepAll).not.toHaveBeenCalled();
+		expect(remember).not.toHaveBeenCalled();
+		expect(() => state.rememberScoped("unapproved fact")).toThrow("explicit authorization");
+		expect(() => state.editScopedMemory("forget", "unapproved-id")).toThrow("explicit authorization");
 	});
 });

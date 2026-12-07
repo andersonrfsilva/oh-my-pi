@@ -35,7 +35,7 @@ export const cfgMnemopiBank = register({
 export const cfgMnemopiScoping = register({
 	id: "mnemopi.scoping",
 	type: "enum",
-	values: ["global", "per-project", "per-project-tagged"] as const,
+	values: ["global", "per-project", "per-project-tagged", "project-bound"] as const,
 	default: "per-project",
 	ui: {
 		tab: "memory",
@@ -59,10 +59,18 @@ export const cfgMnemopiScoping = register({
 				label: "Per project (tagged)",
 				description: "Write to a project-local bank but merge project + shared recall results",
 			},
+			{
+				value: "project-bound",
+				label: "Project bound",
+				description: "Recall only the detected project; retain only explicit facts",
+			},
 		],
 		condition: "mnemopiActive",
 	},
 });
+
+export const cfgMnemopiProjectRoots = register({ id: "mnemopi.projectRoots", type: "array", default: [] as string[] });
+export const cfgMnemopiProjectExclude = register({ id: "mnemopi.projectExclude", type: "array", default: [] as string[] });
 
 export const cfgMnemopiEmbeddingVariant = register({
 	id: "mnemopi.embeddingVariant",

@@ -166,6 +166,7 @@ function mnemopiSessionStatesFromRegistry(): MnemopiSessionStateApi[] {
 		const state = getMnemopiSessionState(session);
 		if (!state) continue;
 		const primary = state.aliasOf ?? state;
+		if (primary.config.scoping === "project-bound") continue;
 		if (seen.has(primary)) continue;
 		seen.add(primary);
 		states.push(primary);

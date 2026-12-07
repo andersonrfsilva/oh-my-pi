@@ -70,6 +70,11 @@ export function parseSessionOrigin(value: unknown): SessionOrigin | undefined {
 	return value === "chrome" ? value : undefined;
 }
 
+export type ProjectBinding =
+	| { state: "pending" }
+	| { state: "bound"; root: string }
+	| { state: "ambiguous" };
+
 export interface SessionHeader {
 	type: "session";
 	version?: number; // v1 sessions don't have this
@@ -78,6 +83,10 @@ export interface SessionHeader {
 	titleSource?: SessionTitleSource;
 	timestamp: string;
 	cwd: string;
+	/** Project memory authorization; absent for legacy sessions. */
+	projectBinding?: ProjectBinding;
+	/** Internal revision and branch entry at the most recent binding transition. */
+	projectBindingTransition?: { revision: number; entryId: string | null };
 	/**
 	 * Set when another client started the session ({@link SessionOrigin}); only that client lists it, so the
 	 * terminal's resume picker, `--continue`, recent sessions and ACP listings skip it. An explicit
