@@ -6,6 +6,7 @@ import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { mnemopiBackend } from "@oh-my-pi/pi-coding-agent/mnemopi/backend";
 import { getMnemopiScopedDbPaths } from "@oh-my-pi/pi-coding-agent/mnemopi/state";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { resetMemoryForTests } from "@oh-my-pi/pi-mnemopi";
@@ -94,6 +95,111 @@ it("binds native reads between requests and stops recall after a conflicting pro
 			}
 		}
 		expect(session.sessionManager.getCwd()).toBe(root);
+	} finally {
+		await kit.disposeSessions();
+		resetMemoryForTests();
+		AgentStorage.close();
+		await kit[Symbol.asyncDispose]();
+	}
+});
+
+it("retains only verified documents from a clean project run, once across sessions", async () => {
+	const kit = new LeanSessionKit("@project-facts-sdk-", { keys: ["openai"] });
+	const root = kit.dir.path();
+	const a = path.join(root, "a");
+	const b = path.join(root, "b");
+	const agentDir = path.join(root, "agent");
+	const factA = "The A deploy uses the rootless project container.";
+	const factB = "The B deploy uses a dedicated runner.";
+	const laterFact = "A later deployment uses the prepared image.";
+	const manual = "Only the project maintainer approves releases.";
+	const document = (directory: string) => path.join(directory, "docs", "decisions.md");
+	const git = (cwd: string, ...args: string[]) => {
+		const result = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+			"-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd });
+		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+	};
+	const commitFacts = (cwd: string, ...facts: string[]) => {
+		fs.writeFileSync(document(cwd), `# Decisões\n\n## Decisões confirmadas\n\n${facts.map(fact => `- ${fact}`).join("\n")}\n`);
+		git(cwd, "add", "--", "docs/decisions.md");
+		git(cwd, "commit", "-qm", "Document decisions");
+	};
+	for (const cwd of [a, b]) {
+		fs.mkdirSync(path.dirname(document(cwd)), { recursive: true });
+		git(cwd, "init", "-q");
+	}
+	commitFacts(a, factA, manual);
+	commitFacts(b, factB);
+	fs.mkdirSync(agentDir);
+	const settings = Settings.isolated({
+		"memory.backend": "mnemopi",
+		"mnemopi.scoping": "project-bound",
+		"mnemopi.noEmbeddings": true,
+		"mnemopi.llmMode": "none",
+		"mnemopi.autoRecall": false,
+		"compaction.enabled": false,
+	});
+	const start = (cwd: string) => kit.start({
+		cwd, agentDir, settings, sessionManager: SessionManager.create(cwd, path.join(root, "sessions")),
+		toolNames: ["read", "bash"], rules: [],
+	});
+	const prompt = async (session: AgentSession, documents: string[], opaque?: string) => {
+		const tools = documents.map((file, i) => ({
+			type: "toolCall" as const, id: `read-${i}`, name: "read", arguments: { path: file },
+		}));
+		const mock = createMockModel({ responses: [
+			{ content: tools },
+			...(opaque ? [{ content: [{
+				type: "toolCall" as const, id: "opaque", name: "bash", arguments: { command: opaque },
+			}] }] : []),
+			{ content: ["The unrelated assistant transcript must not be retained."] },
+		] });
+		session.agent.streamFn = mock.stream;
+		await session.prompt("The unrelated human transcript must not be retained.");
+		expect(mock.calls.length).toBe(opaque ? 3 : 2);
+	};
+	try {
+		const session = await start(a);
+		const state = session.getMnemopiSessionState()!;
+		state.rememberHumanFact(manual);
+		const dbPath = getMnemopiScopedDbPaths(state.config)[0]!;
+		const rows = () => {
+			const db = new Database(dbPath, { readonly: true });
+			try {
+				return db.query<{ content: string; source: string }, []>(
+					"SELECT content, source FROM working_memory UNION ALL SELECT content, source FROM episodic_memory",
+				).all();
+			} finally {
+				db.close();
+			}
+		};
+		const pending = await start(root);
+		await prompt(pending, [document(a)]);
+		expect(pending.sessionManager.getProjectBinding()).toEqual({ state: "pending" });
+		expect(rows().map(row => row.content)).toEqual([manual]);
+		await pending.dispose();
+
+		await prompt(session, [document(a)], [
+			`cp -- '${document(b)}' '${document(a)}'`,
+			`git -C '${a}' add -- docs/decisions.md`,
+			`git -C '${a}' -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'Rewrite outside native read'`,
+		].join(" && "));
+		expect(Bun.spawnSync(["git", "show", "HEAD:docs/decisions.md"], { cwd: a }).stdout.toString()).toContain(factB);
+		expect(rows().map(row => row.content)).toEqual([manual]);
+		commitFacts(a, factA, manual);
+		await prompt(session, [document(a)], `cat -- '${document(b)}'`);
+		expect(session.sessionManager.getProjectBinding()).toEqual({ state: "bound", root: a });
+		await session.dispose();
+		const next = await start(a);
+		await prompt(next, [document(a)]);
+		expect(rows().filter(row => row.content === factA)).toHaveLength(1);
+		expect(rows().find(row => row.content === manual)?.source).toBe("coding-agent-human");
+		expect(rows().map(row => row.content).sort()).toEqual([factA, manual].sort());
+
+		commitFacts(a, laterFact);
+		await prompt(next, [document(a), document(b)]);
+		expect(next.sessionManager.getProjectBinding()).toEqual({ state: "ambiguous" });
+		expect(rows().map(row => row.content).sort()).toEqual([factA, manual].sort());
 	} finally {
 		await kit.disposeSessions();
 		resetMemoryForTests();

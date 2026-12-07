@@ -4280,7 +4280,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					const result = await execute.apply(tool, args);
 					const source = result.details?.meta?.source;
 					const resolvedPath = result.details?.resolvedPath ?? (source?.type === "path" ? source.value : undefined);
-					if (hasSession && typeof resolvedPath === "string") session.observeProjectFile(resolvedPath);
+					if (hasSession && typeof resolvedPath === "string") {
+						session.observeProjectFile(resolvedPath, name === "read" && result.isError !== true);
+					}
 					return result;
 				};
 			}

@@ -1,4 +1,5 @@
-import { dirname } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type * as MnemopiNs from "@oh-my-pi/pi-mnemopi";
 import type {
@@ -31,6 +32,7 @@ import {
 } from "../memory-backend/recall-entry";
 import type { MemoryPromptPreparation } from "../memory-backend/types";
 import { redactMemorySecrets, redactRememberWrite } from "../memory-backend/redact";
+import { cfgMemoryBackend } from "../memory-backend/settings";
 import type { Settings } from "../config/settings";
 import type { AgentSession, AgentSessionEvent } from "../session/agent-session";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
@@ -39,7 +41,7 @@ import mnemopiInstructions from "../prompts/system/mnemopi-instructions.md" with
 import { type MnemopiBackendConfig, type MnemopiScoping, truncateApproxTokens } from "./config";
 import { mnemopiEmbedClient } from "./embed-client";
 import { filterRelevantMemories } from "./relevance";
-import { cfgMnemopiAutoRetain, cfgMnemopiInjectionTokenLimit, cfgMnemopiRecallRelevance, cfgMnemopiScoping } from "./settings";
+import { cfgMnemopiAutoRetain, cfgMnemopiAutoRetainVerifiedFacts, cfgMnemopiInjectionTokenLimit, cfgMnemopiRecallRelevance, cfgMnemopiScoping } from "./settings";
 
 /** A rendered recall block and where each tracked memory's text starts in it. */
 interface RecallBlock {
@@ -967,6 +969,43 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		if (this.config.scoping !== "project-bound" || this.aliasOf) throw new Error("Human fact requires a project-bound session");
 		const [scrubbed, options] = redactRememberWrite(content, { source: "coding-agent-human", scope: "bank", extract: false, veracity: "stated", memoryType: "fact" });
 		return this.#local().retain.memory.remember(scrubbed, options);
+	}
+
+	/** Store individually verified project-file facts, never transcript content. */
+	rememberVerifiedProjectFacts(root: string, document: string, facts: readonly string[]): void {
+		const settings = this.session.settings;
+		if (
+			this.aliasOf || this.#bindingInvalid || this.config.scoping !== "project-bound" ||
+			this.config.projectRoot !== root || getMnemopiSessionState(this.session) !== this ||
+			this.session.sessionId !== this.sessionId || cfgMemoryBackend.get(settings) !== "mnemopi" ||
+			cfgMnemopiScoping.get(settings) !== "project-bound" || !cfgMnemopiAutoRetainVerifiedFacts.get(settings)
+		) return;
+		const binding = this.session.sessionManager.getProjectBinding();
+		if (binding?.state !== "bound" || binding.root !== root) return;
+		if (!document || isAbsolute(document) || document.includes("\\") || document.split("/").some(part => !part || part === "." || part === "..")) return;
+		try {
+			const file = realpathSync(resolve(root, document));
+			const fromRoot = relative(root, file);
+			if (!fromRoot || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot) || !statSync(file).isFile()) return;
+		} catch {
+			return;
+		}
+		const store = this.#local().retain.memory;
+		using existing = store.db.prepare("SELECT 1 FROM working_memory WHERE content = ? UNION ALL SELECT 1 FROM episodic_memory WHERE content = ? LIMIT 1");
+		for (let i = 0; i < Math.min(facts.length, 10); i++) {
+			const fact = facts[i]!;
+			if (fact.length > 1000 || !fact.trim()) continue;
+			const [content, options] = redactRememberWrite(fact, {
+				source: "coding-agent-verified-project",
+				scope: "bank",
+				extract: false,
+				extractEntities: false,
+				veracity: "stated",
+				memoryType: "fact",
+				metadata: { document },
+			} satisfies MnemopiRememberOptions);
+			if (content === fact && !existing.get(content, content)) store.remember(content, options);
+		}
 	}
 
 	async recallForCompaction(messages: AgentMessage[], signal?: AbortSignal): Promise<string | undefined> {

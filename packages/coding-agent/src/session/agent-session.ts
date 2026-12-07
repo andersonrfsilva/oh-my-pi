@@ -238,7 +238,13 @@ import { MEMORY_RECALL_CHANGES_MESSAGE_TYPE } from "../memory-backend/recall-ent
 import { cfgMemoryBackend } from "../memory-backend/settings";
 import { shutdownMnemopiEmbedClient } from "../mnemopi/embed-client";
 import { ProjectBindingDetector, projectRootsInPrompt, resolveProjectRoot } from "../mnemopi/project-binding";
-import { cfgMnemopiProjectExclude, cfgMnemopiProjectRoots, cfgMnemopiScoping } from "../mnemopi/settings";
+import { projectFactDocument, readVerifiedProjectFacts } from "../mnemopi/project-facts";
+import {
+	cfgMnemopiAutoRetainVerifiedFacts,
+	cfgMnemopiProjectExclude,
+	cfgMnemopiProjectRoots,
+	cfgMnemopiScoping,
+} from "../mnemopi/settings";
 import type { ProjectBinding } from "./session-entries";
 import { getMnemopiSessionState, type MnemopiSessionState, setMnemopiSessionState } from "../mnemopi/state";
 import { MAGIC_KEYWORDS, type MagicKeywordContext, type MagicKeywordId } from "../modes/magic-keywords";
@@ -1690,6 +1696,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#projectBindingDirty = false;
 	#projectBindingPersistence: Promise<void> = Promise.resolve();
 	#projectBindingPrompt = "";
+	#projectFactDocuments: { root: string; paths: Map<string, { stat: fs.Stats; facts: string[] }> } | undefined;
 	readonly rawSseDebugBuffer: RawSseDebugBuffer;
 
 	#resetPromptMaintenanceState(): void {
@@ -4092,19 +4099,56 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 	}
 
-	observeProjectFile(file: string): void {
+	observeProjectFile(file: string, verifiedRead = false): void {
 		const detector = this.#projectBindingDetector;
 		if (!detector || detector.binding.state === "ambiguous") return;
 		try {
 			const real = fs.realpathSync(file);
-			if (!fs.statSync(real).isFile()) return;
+			const stat = fs.statSync(real);
+			if (!stat.isFile()) return;
 			const root = resolveProjectRoot(file, cfgMnemopiProjectRoots.get(this.settings), cfgMnemopiProjectExclude.get(this.settings));
 			if (!root) return;
 			const previous = detector.binding;
-			detector.observe(real, root);
+			const binding = detector.observe(real, root);
 			this.#updateProjectBinding(previous);
+			if (
+				verifiedRead && this.#runActive && binding.state !== "ambiguous" &&
+				cfgMnemopiAutoRetainVerifiedFacts.get(this.settings)
+			) {
+				const document = projectFactDocument(root, file, real);
+				if (document) {
+					const evidence = (this.#projectFactDocuments ??= { root, paths: new Map() });
+					if (evidence.root === root && evidence.paths.size < 4 && !evidence.paths.has(document)) {
+						evidence.paths.set(document, { stat, facts: readVerifiedProjectFacts(root, document) });
+					}
+				}
+			}
 		} catch {
 			// A file removed after the tool completed is not evidence.
+		}
+	}
+
+	#retainVerifiedProjectFacts(): void {
+		const evidence = this.#projectFactDocuments;
+		if (!evidence || this.#projectBindingDirty || !cfgMnemopiAutoRetainVerifiedFacts.get(this.settings)) return;
+		const binding = this.sessionManager.getProjectBinding();
+		if (binding?.state !== "bound" || evidence.root !== binding.root || !this.#lastTurnSettledCleanly()) return;
+		const state = this.getMnemopiSessionState();
+		if (!state) return;
+		for (const [document, { stat, facts }] of evidence.paths) {
+			if (!facts.length) continue;
+			try {
+				const file = path.join(binding.root, document);
+				if (fs.realpathSync(file) !== file) continue;
+				const current = fs.statSync(file);
+				if (
+					current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size ||
+					current.ctimeMs !== stat.ctimeMs || current.mtimeMs !== stat.mtimeMs
+				) continue;
+				state.rememberVerifiedProjectFacts(binding.root, document, facts);
+			} catch {
+				logger.warn("Could not retain verified project facts");
+			}
 		}
 	}
 
@@ -6870,6 +6914,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			return;
 		}
 		const end = this.#loopEnd;
+		this.#retainVerifiedProjectFacts();
 		this.#closeRun();
 		void this.#emitSessionEvent(end.event).catch(error =>
 			logger.warn("agent_end session event emission failed", { error: String(error) }),
@@ -6890,6 +6935,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	/** Close the open run; without a following `agent_end`, a transition or dispose abandons it. */
 	#closeRun(): void {
 		this.#runActive = false;
+		this.#projectFactDocuments = undefined;
 		this.#loopEnd = undefined;
 		this.#emitRunState("idle");
 		const ended = this.#runEnded;

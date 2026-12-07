@@ -154,6 +154,19 @@ export const cfgMnemopiAutoRetain = register({
 	},
 });
 
+export const cfgMnemopiAutoRetainVerifiedFacts = register({
+	id: "mnemopi.autoRetainVerifiedFacts",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "memory",
+		group: "Mnemopi",
+		label: "Mnemopi Auto Retain Verified Facts",
+		description: "Retain verified project file facts in project-bound memory",
+		condition: "mnemopiActive",
+	},
+});
+
 export const cfgMnemopiPolyphonicRecall = register({
 	id: "mnemopi.polyphonicRecall",
 	type: "boolean",
