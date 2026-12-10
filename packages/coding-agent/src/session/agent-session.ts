@@ -4724,6 +4724,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	emitNotice(level: "info" | "warning" | "error", message: string, source?: string): void {
 		this.#emit({ type: "notice", level, message, source });
+		void this.#extensionRunner?.emit({ type: "session_notice", level, message, source });
 	}
 
 	/** Prompts scheduled with `/schedule`; inert until a host calls `start()`. */
