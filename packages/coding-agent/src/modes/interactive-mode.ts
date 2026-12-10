@@ -8129,14 +8129,17 @@ export class InteractiveMode implements InteractiveModeContext {
 			callerSignal === undefined
 				? this.#dialogLifetime.signal
 				: AbortSignal.any([callerSignal, this.#dialogLifetime.signal]);
-		const choice = await this.#extensionUiController.showCollabAwareSelector(
+		const pending = new AbortController();
+		const approvalSignal = AbortSignal.any([signal, pending.signal]);
+		const remote = Promise.withResolvers<string>();
+		const local = this.#extensionUiController.showCollabAwareSelector(
 			`${headline}\n${request.previous} → ${request.value}${warning}`,
 			[CFG_APPROVE_SESSION, CFG_APPROVE_ONCE, CFG_DENY],
 			{
 				// A reflexive Enter approves this change only, never the whole session.
 				initialIndex: 1,
 				timeout,
-				signal,
+				signal: approvalSignal,
 				// With a deadline armed the selector auto-picks the highlighted option on
 				// expiry; an unanswered prompt approves nothing.
 				onTimeout: () => {
@@ -8145,6 +8148,19 @@ export class InteractiveMode implements InteractiveModeContext {
 			},
 			{ kind: "permission" },
 		);
+		if (!approvalSignal.aborted) {
+			this.eventBus?.emit("cfg:approval", {
+				sessionId: this.sessionManager.getSessionId(),
+				cwd: this.sessionManager.getCwd(),
+				request,
+				timeout,
+				signal: approvalSignal,
+				respond: (allowed: boolean) => {
+					if (!approvalSignal.aborted && !timedOut) remote.resolve(allowed === true ? CFG_APPROVE_ONCE : CFG_DENY);
+				},
+			});
+		}
+		const choice = await Promise.race([local, remote.promise]).finally(() => pending.abort());
 		if (timedOut) return "timeout";
 		if (choice === CFG_APPROVE_SESSION) return "session";
 		if (choice === CFG_APPROVE_ONCE) return "once";
