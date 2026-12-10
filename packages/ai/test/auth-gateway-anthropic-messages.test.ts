@@ -444,6 +444,17 @@ describe("anthropic-messages encodeStream", () => {
 		frames.filter(frame => frame.event === event).map(frame => frame.data);
 	const stopOf = (frames: SseFrame[]) => dataOf(frames, "message_delta")[0]?.delta;
 
+	it("emits finalized arguments for tool calls that stream no argument deltas", async () => {
+		const calls: ToolCall[] = [
+			{ type: "toolCall", id: "call_1", name: "get_weather", arguments: { city: "Paris" } },
+			{ type: "toolCall", id: "call_2", name: "search", arguments: { query: "snow", limit: 2 } },
+		];
+		const message = assistant(calls, { stopReason: "toolUse" });
+		const frames = await readSse(encodeStream(streamOf(eventsFor(message, { argumentDeltas: false })), "m"));
+		const inputs = dataOf(frames, "content_block_delta").map(data => data.delta);
+		expect(inputs).toEqual(calls.map(call => ({ type: "input_json_delta", partial_json: JSON.stringify(call.arguments) })));
+	});
+
 	it("emits thinking, signature, text, and tool_use input deltas inside a full message envelope", async () => {
 		const wireUsage = {
 			input_tokens: 11,
