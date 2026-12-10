@@ -1543,6 +1543,15 @@ export interface ModeChangedEvent {
 	state: SessionModeState;
 }
 
+/** A UI-only session notice (`emitNotice`), e.g. an auto-prewalk suggestion. Never reaches the model. */
+export interface SessionNoticeEvent {
+	type: "session_notice";
+	level: "info" | "warning" | "error";
+	message: string;
+	/** Subsystem that raised it (`prewalk`, ...). */
+	source?: string;
+}
+
 interface ToolCallEventBase {
 	type: "tool_call";
 	toolCallId: string;
@@ -1723,7 +1732,8 @@ export type ExtensionEvent =
 	| ToolApprovalResolvedEvent
 	| PlanReviewRequestedEvent
 	| PlanReviewResolvedEvent
-	| ModeChangedEvent;
+	| ModeChangedEvent
+	| SessionNoticeEvent;
 
 // ============================================================================
 // Event Results
@@ -1948,6 +1958,7 @@ export interface ExtensionAPI {
 	on(event: "plan_review_requested", handler: ExtensionHandler<PlanReviewRequestedEvent>): void;
 	on(event: "plan_review_resolved", handler: ExtensionHandler<PlanReviewResolvedEvent>): void;
 	on(event: "mode_changed", handler: ExtensionHandler<ModeChangedEvent>): void;
+	on(event: "session_notice", handler: ExtensionHandler<SessionNoticeEvent>): void;
 	on(event: "tool_call", handler: ExtensionHandler<ToolCallEvent, ToolCallEventResult>): void;
 	on(event: "tool_result", handler: ExtensionHandler<ToolResultEvent, ToolResultEventResult>): void;
 	on(event: "user_bash", handler: ExtensionHandler<UserBashEvent, UserBashEventResult>): void;
