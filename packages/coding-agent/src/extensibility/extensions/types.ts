@@ -1720,6 +1720,13 @@ export interface SessionNoticeEvent {
 	source?: string;
 }
 
+/** A main-session prediction was offered in interactive mode or retired. */
+export interface ComposerPredictionEvent {
+	type: "composer_prediction";
+	/** Up to four single-line choices, most likely first. Empty when retired. */
+	choices: string[];
+}
+
 interface ToolCallEventBase extends ToolEventIdentity {
 	type: "tool_call";
 }
@@ -1859,7 +1866,8 @@ export type ExtensionEvent =
 	| PlanReviewResolvedEvent
 	| ModeChangedEvent
 	| AgentViewChangedEvent
-	| SessionNoticeEvent;
+	| SessionNoticeEvent
+	| ComposerPredictionEvent;
 
 // ============================================================================
 // Event Results
@@ -2143,6 +2151,7 @@ export interface ExtensionAPI {
 	on(event: "mode_changed", handler: ExtensionHandler<ModeChangedEvent>): void;
 	on(event: "agent_view_changed", handler: ExtensionHandler<AgentViewChangedEvent>): void;
 	on(event: "session_notice", handler: ExtensionHandler<SessionNoticeEvent>): void;
+	on(event: "composer_prediction", handler: ExtensionHandler<ComposerPredictionEvent>): void;
 	on(event: "tool_call", handler: ExtensionHandler<ToolCallEvent, ToolCallEventResult>): void;
 	on(event: "tool_result", handler: ExtensionHandler<ToolResultEvent, ToolResultEventResult>): void;
 	on(event: "user_bash", handler: ExtensionHandler<UserBashEvent, UserBashEventResult>): void;

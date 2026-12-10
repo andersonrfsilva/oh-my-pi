@@ -5,6 +5,7 @@ import type { MeterProvider } from "@opentelemetry/api";
 import { logger, prompt, sanitizeText } from "@oh-my-pi/pi-utils";
 import { PLACEHOLDER_RE } from "../../secrets/placeholder";
 import { EVAL_STATE_CONTEXT_TYPE, isEvalStateContext } from "../../eval/state";
+import type { ComposerPredictionEvent } from "../../extensibility/extensions/types";
 import composerPredictionPrompt from "../../prompts/system/composer-prediction-user.md" with { type: "text" };
 import type { AgentViewSession } from "../../session/agent-session-handle";
 import { COMPLETION_TEXT_MAX_CHARS, completionRecord } from "../../session/model-usage-journal";
@@ -163,15 +164,24 @@ export class ComposerPredictionController {
 	readonly #deadlineMs: number;
 	/** Metrics sink; the global provider when unset. */
 	readonly #meterProvider: MeterProvider | undefined;
+	readonly #emitPrediction: ((event: ComposerPredictionEvent) => void | Promise<void>) | undefined;
 	#abort: AbortController | undefined;
 	/** Reactive: the composer's ghost reads {@link choices}, so offering or retiring repaints it. */
 	readonly #prediction = signal<Prediction | undefined>(undefined);
 	#restoredBranch: { entryId: string; leafId: string | null; current: boolean } | undefined;
 
-	constructor(ctx: PredictionContext, options: { deadlineMs?: number; meterProvider?: MeterProvider } = {}) {
+	constructor(
+		ctx: PredictionContext,
+		options: {
+			deadlineMs?: number;
+			meterProvider?: MeterProvider;
+			emitPrediction?: (event: ComposerPredictionEvent) => void | Promise<void>;
+		} = {},
+	) {
 		this.#ctx = ctx;
 		this.#deadlineMs = options.deadlineMs ?? PREDICTION_DEADLINE_MS;
 		this.#meterProvider = options.meterProvider;
+		this.#emitPrediction = options.emitPrediction;
 	}
 
 	/** The prediction's alternatives for the conversation as it stands now, most likely first, if one is ready. */
@@ -244,6 +254,7 @@ export class ComposerPredictionController {
 					acceptDelayMs: undefined,
 					rank: undefined,
 				});
+				this.#notifyPrediction(choices);
 				return;
 			}
 		}
@@ -328,6 +339,7 @@ export class ComposerPredictionController {
 			);
 		}
 		this.#prediction.set(undefined);
+		this.#notifyPrediction();
 	}
 
 	#journalOffers(prediction: Prediction): void {
@@ -391,7 +403,20 @@ export class ComposerPredictionController {
 		if (!choices) return "skipped";
 		// Counted as shown by the composer's first frame that paints it (`shown()`), not here.
 		this.#prediction.set({ choices, source, shownAt: undefined, acceptDelayMs: undefined, rank: undefined });
+		this.#notifyPrediction(choices);
 		return "offered";
+	}
+
+	/** Tells extensions (remote composers) what the ghost now offers; [] retires it. */
+	#notifyPrediction(choices?: readonly string[]): void {
+		if (!this.#emitPrediction) return;
+		void (async () => {
+			try {
+				await this.#emitPrediction?.({ type: "composer_prediction", choices: choices ? [...choices] : [] });
+			} catch (error) {
+				logger.debug("Failed to dispatch composer prediction", { error: String(error) });
+			}
+		})();
 	}
 
 	/**
