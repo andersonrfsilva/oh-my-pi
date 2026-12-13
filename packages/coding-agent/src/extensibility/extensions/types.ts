@@ -537,6 +537,12 @@ export interface ExtensionUIContext {
 	/** Set the text in the core input editor. */
 	setEditorText(text: string): void;
 
+	/** TUI builtins and aliases, separate from the dynamic commands returned by pi.getCommands(). */
+	getBuiltinSlashCommands?(): readonly { name: string; description?: string }[];
+
+	/** Submit through the main TUI without pressing a key in a dialog. True means accepted, not completed. */
+	submitSlashCommand?(line: string): boolean;
+
 	/**
 	 * Paste text into the core input editor.
 	 *

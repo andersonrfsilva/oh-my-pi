@@ -53,6 +53,7 @@ import type { ComposerOwner, InteractiveModeContext, InteractiveSelectorDialogOp
 import type { SessionUiTeardown } from "../../session/agent-session";
 import { computeSessionContextBreakdownWithSavings } from "../../session/context-usage-runtime";
 import { normalizeCustomMessagePayload, USER_INTERRUPT_LABEL } from "../../session/messages";
+import { BUILTIN_SLASH_COMMAND_DEFS } from "../../slash-commands/builtin-registry";
 import { launchTerminal } from "../../subprocess/terminal-launch";
 import { approvalAnswerForChoice, approvalChoiceLabels, approvalOnceLabel } from "../../tools/approval";
 import {
@@ -279,6 +280,30 @@ export class ExtensionUiController {
 			setTitle: title => setExtensionTerminalTitle(title),
 			custom: (factory, options) => this.showHookCustom(factory, options),
 			setEditorText: text => this.ctx.composer.setText(text),
+			getBuiltinSlashCommands: () =>
+				BUILTIN_SLASH_COMMAND_DEFS.flatMap(({ name, aliases, description }) =>
+					[name, ...(aliases ?? [])].map(name => ({ name, description })),
+				),
+			submitSlashCommand: line => {
+				const { composer } = this.ctx;
+				if (
+					!/^\/\S/u.test(line) ||
+					/[\p{Cc}\p{Zl}\p{Zp}]/u.test(line) ||
+					!this.#composerFocused() ||
+					this.#ask() ||
+					this.ctx.approvalOwnsComposer ||
+					this.ctx.focusedAgentId ||
+					this.ctx.isBtwFocused ||
+					!composer.onSubmit ||
+					composer.text() ||
+					composer.pendingImages.length ||
+					composer.pendingAudios.length
+				) {
+					return false;
+				}
+				composer.onSubmit(line, [line]);
+				return true;
+			},
 			pasteToEditor: text => {
 				// Through the composer's paste handling (image paths, large pastes collapsed into a
 				// chip) while the composer takes the keys; otherwise straight into the draft.

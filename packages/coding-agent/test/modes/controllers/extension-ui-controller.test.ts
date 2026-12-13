@@ -103,6 +103,30 @@ const confirmQuestion: ExtensionAskDialogQuestion[] = [
 	{ id: "confirm", question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] },
 ];
 
+describe("ExtensionUiController slash commands", () => {
+	it("lists builtins and aliases and submits only to the empty main composer", async () => {
+		const h = makeHarness();
+		const ui = await h.init();
+		const names = ui.getBuiltinSlashCommands!().map(command => command.name);
+		expect(names).toContain("compact");
+		expect(names).toContain("models");
+		const submit = vi.fn();
+		h.composer.onSubmit = submit;
+		h.ctx.shell.focus(h.composer.field);
+		h.composer.setText("draft");
+		expect(ui.submitSlashCommand!("/new")).toBe(false);
+		expect(h.composer.text()).toBe("draft");
+		h.composer.setText("");
+		expect(ui.submitSlashCommand!("/new\n/quit")).toBe(false);
+		const pending = h.controller.showFormDialog(formHtml);
+		expect(ui.submitSlashCommand!("/quit")).toBe(false);
+		h.press("down", "space", "tab", "enter");
+		await pending;
+		expect(ui.submitSlashCommand!("/compact keep  paths")).toBe(true);
+		expect(submit.mock.calls).toEqual([["/compact keep  paths", ["/compact keep  paths"]]]);
+	});
+});
+
 describe("ExtensionUiController form dialog", () => {
 	it("shows the form above the composer with the keys and resolves the submitted data", async () => {
 		const h = makeHarness();
