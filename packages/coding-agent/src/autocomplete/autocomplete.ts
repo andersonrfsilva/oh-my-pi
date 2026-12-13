@@ -182,6 +182,13 @@ export interface SlashCommand {
 }
 
 export interface AutocompleteProvider {
+	/** Command-owned candidates only. A remote draft must not fall through to generic files or secret mentions. */
+	completeSlashArguments?(line: string): Promise<{
+		items: { label: string; text: string; description?: string }[];
+		hint?: string;
+		modelArgument?: boolean;
+	}>;
+
 	/**
 	 * Get autocomplete suggestions for current text/cursor position. Expensive providers SHOULD stop when `signal` aborts.
 	 * Slow providers MAY report interim suggestions through `onPartial` before resolving; the resolved value supersedes them.

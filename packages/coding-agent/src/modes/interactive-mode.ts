@@ -8359,7 +8359,9 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	initHooksAndCustomTools(): Promise<void> {
-		return this.#extensionUiController.initHooksAndCustomTools();
+		return this.#extensionUiController.initHooksAndCustomTools(async line =>
+			this.#baseAutocompleteProvider?.completeSlashArguments?.(line) ?? { items: [] },
+		);
 	}
 
 	getToolUIContext(): ExtensionUIContext | undefined {

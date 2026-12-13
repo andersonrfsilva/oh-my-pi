@@ -582,6 +582,7 @@ describe("mention scope bar in Composer", () => {
 		const act = (act: string, value?: string) =>
 			bubbleEvent([findPicker(composer.node)!], { type: "action", key: "", act, value, mods: [] });
 		return {
+			provider,
 			composer,
 			picker,
 			press,
@@ -699,6 +700,28 @@ describe("mention scope bar in Composer", () => {
 				" ",
 			]);
 		});
+	});
+
+	it("previews arguments and usage without editing the prompt or falling back to file mentions", async () => {
+		const ui = createRoot(() =>
+			mentionComposer(undefined, [
+				{ name: "model", modelArgument: true },
+				{
+					name: "team",
+					aliases: ["t"],
+					getInlineHint: args => (args === "test " ? "<server>" : null),
+					getArgumentCompletions: async args =>
+						args === "te" ? [{ label: "test", description: "Check", value: "test ", hint: "st <server>" }] : null,
+				},
+			]),
+		);
+		ui.composer.setText("unsent");
+		const preview = (line: string) => ui.provider.completeSlashArguments(line);
+		expect((await preview("/t te")).items).toEqual([{ label: "test <server>", description: "Check", text: "/t test " }]);
+		expect((await preview("/team test ")).hint).toBe("<server>");
+		expect((await preview("/team @")).items).toEqual([]);
+		expect((await preview("/model c")).items[0]?.text).toBe("/model anthropic/claude-opus-4-6 ");
+		expect(ui.composer.text()).toBe("unsent");
 	});
 
 	it("completes a /model or /switch argument from the model palette with the bare selector", () => {

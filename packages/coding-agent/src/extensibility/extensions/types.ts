@@ -540,6 +540,9 @@ export interface ExtensionUIContext {
 	/** TUI builtins and aliases, separate from the dynamic commands returned by pi.getCommands(). */
 	getBuiltinSlashCommands?(): readonly { name: string; description?: string }[];
 
+	/** Preview argument choices without changing the draft or executing an action. */
+	completeSlashArguments?: AutocompleteProvider["completeSlashArguments"];
+
 	/** Submit through the main TUI without pressing a key in a dialog. True means accepted, not completed. */
 	submitSlashCommand?(line: string): boolean;
 

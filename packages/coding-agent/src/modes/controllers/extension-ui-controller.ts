@@ -257,7 +257,7 @@ export class ExtensionUiController {
 	}
 
 	/** Initialize the hook system with TUI-based UI context. */
-	async initHooksAndCustomTools(): Promise<void> {
+	async initHooksAndCustomTools(completeSlashArguments?: ExtensionHostUIContext["completeSlashArguments"]): Promise<void> {
 		const uiContext: ExtensionHostUIContext = {
 			timeoutStartsOnPresentation: true,
 			supportsEditor: true,
@@ -280,6 +280,7 @@ export class ExtensionUiController {
 			setTitle: title => setExtensionTerminalTitle(title),
 			custom: (factory, options) => this.showHookCustom(factory, options),
 			setEditorText: text => this.ctx.composer.setText(text),
+			completeSlashArguments,
 			getBuiltinSlashCommands: () =>
 				BUILTIN_SLASH_COMMAND_DEFS.flatMap(({ name, aliases, description }) =>
 					[name, ...(aliases ?? [])].map(name => ({ name, description })),

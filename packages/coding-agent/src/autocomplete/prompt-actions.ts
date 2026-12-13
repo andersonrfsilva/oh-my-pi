@@ -208,6 +208,34 @@ export class PromptActionAutocompleteProvider implements AutocompleteProvider {
 		this.#unifiedMentions?.invalidateSecrets();
 	}
 
+	async completeSlashArguments(line: string) {
+		const lines = [line];
+		const slash = this.#slashArgument(lines, 0, line);
+		if (!slash || !acceptsArguments(slash.command)) return { items: [] };
+		const { command, argument } = slash;
+		const hint = command.getInlineHint?.(argument) ?? undefined;
+		if (modelArgumentOf(slash) !== undefined) {
+			const models = await this.getMentionSuggestions(lines, 0, line.length);
+			const items = (models?.items ?? []).map(item => ({
+				label: item.label,
+				description: item.description,
+				text: this.applyMentionCompletion(lines, 0, line.length, item, argument).lines[0]!,
+			}));
+			return { items, hint, modelArgument: true };
+		}
+		const matches = await command.getArgumentCompletions?.(argument);
+		const prefix = line.slice(0, line.length - argument.length);
+		const items = (matches ?? []).map(item => {
+			const usage = item.hint && argument + item.hint;
+			return {
+				label: usage?.startsWith(`${item.label} `) ? usage : item.label,
+				description: item.description,
+				text: prefix + item.value,
+			};
+		});
+		return { items, hint: items.length ? undefined : hint, modelArgument: command.modelArgument };
+	}
+
 	trySyncMentionCompletion(
 		lines: string[],
 		cursorLine: number,
