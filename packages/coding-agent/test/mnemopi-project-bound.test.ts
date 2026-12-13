@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { rejects } from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { accessExplicitGeneralMemory } from "@oh-my-pi/pi-coding-agent/mnemopi/backend";
 import { loadMnemopiConfig } from "@oh-my-pi/pi-coding-agent/mnemopi/config";
-import { getMnemopiScopedDbPaths, loadMnemopi, loadMnemopiCore, MnemopiSessionState } from "@oh-my-pi/pi-coding-agent/mnemopi/state";
+import { loadMnemopi, loadMnemopiCore } from "@oh-my-pi/pi-coding-agent/mnemopi/module";
+import { getMnemopiScopedDbPaths, MnemopiSessionState } from "@oh-my-pi/pi-coding-agent/mnemopi/state";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 await Promise.all([loadMnemopi(), loadMnemopiCore()]);
@@ -34,14 +36,14 @@ describe("project-bound memory", () => {
 		const session = { settings, sessionManager: { getProjectBinding: () => binding } } as never;
 		const state = new MnemopiSessionState({ sessionId: "test", config: a, session });
 		try {
-			const id = state.rememberHumanFact("project alpha canary");
-			expect(state.getScopedMemory(id)?.row.content).toBe("project alpha canary");
-			expect(() => state.rememberScoped("tool canary")).toThrow();
+			const id = await state.rememberHumanFact("project alpha canary");
+			expect((await state.getScopedMemory(id))?.row.content).toBe("project alpha canary");
+			await expect(state.rememberScoped("tool canary")).rejects.toThrow();
 			const pending = state.recallResultsScoped("alpha");
 			binding = { state: "ambiguous" };
 			state.invalidateProjectBinding();
-			await expect(pending).rejects.toThrow();
-			expect(() => state.getScopedMemory(id)).toThrow();
+			await rejects(pending, /no longer authorized/);
+			await expect(state.getScopedMemory(id)).rejects.toThrow();
 			expect(existsSync(getMnemopiScopedDbPaths(b)[0])).toBe(false);
 		} finally {
 			await state.dispose({ consolidate: false });

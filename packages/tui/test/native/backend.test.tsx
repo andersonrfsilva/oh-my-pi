@@ -326,6 +326,25 @@ describe("native reconciler", () => {
 		expect(ids()).toEqual(["main/0/c", "main/0/b", "main/0/x", "main/0/d"]);
 	});
 
+	it("gives a retired main node's wire id to its replacement, unless main shows another document", async () => {
+		const value = signal("a");
+		const h = await mount(() => ({ main: () => <text text={value()} /> }));
+		// The same document: Tern keeps its place on the id.
+		expect(h.run(() => value.set("b"))).toEqual([["text", "main/0", "replace", "b"]]);
+		// Another document: Tern sees the old node go, as everything it held.
+		expect(
+			h.run(() => {
+				value.set("c");
+				h.backend.renew();
+			}),
+		).toEqual([
+			["add", "main/0~1", "main", null, { id: "main/0~1", k: "text", p: { text: "c" } }],
+			["del", "main/0"],
+		]);
+		// Only the frame it was asked for.
+		expect(h.run(() => value.set("d"))).toEqual([["text", "main/0~1", "replace", "d"]]);
+	});
+
 	it("appends a growing text, splices a rewritten tail and replaces a text rewritten from its start", async () => {
 		const text = signal("Hello");
 		const h = await mount(() => ({ main: <md stream={true}>{text}</md> }));
@@ -445,6 +464,24 @@ describe("native reconciler", () => {
 			{ k: "card", p: { title: "changed after settle" }, c: [{ k: "text", p: { text: "changed after settle" } }] },
 		]);
 		expect(h.doc().settled.has("main/0")).toBe(true);
+	});
+
+	it("keeps a finished card eligible for eviction when its last update replaces a nested child", async () => {
+		const done = signal(false);
+		let card!: UiNode;
+		const h = await mount(() => ({
+			main: (
+				<card key="call" ref={node => (card = node)}>
+					<col>{() => (done() ? <text>Result</text> : <button text="Cancel" />)}</col>
+				</card>
+			),
+		}));
+		const ops = h.run(() => {
+			done.set(true);
+			settle(card);
+		});
+		expect(h.doc().shape("main/call/0")).toEqual([{ k: "text", p: { text: "Result" } }]);
+		expect(ops.at(-1)).toEqual(["settle", "main/call"]);
 	});
 
 	it("refreshes only the settled block that changed, then lets it settle again", async () => {

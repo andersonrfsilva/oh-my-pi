@@ -24,6 +24,7 @@ import { redactMemorySecrets } from "../memory-backend/redact";
 import memoryConsolidationPrompt from "../prompts/system/memory-consolidation-system.md" with { type: "text" };
 import memoryExtractionPrompt from "../prompts/system/memory-extraction-system.md" with { type: "text" };
 import type { AgentSession } from "../session/agent-session";
+import { rpcSync } from "../thread/rpc";
 import { tinyModelClient } from "../tiny/title-client";
 import { unmeteredMessage } from "../utils/title-generator";
 import { shortenPath } from "../utils/render-utils";
@@ -35,18 +36,16 @@ import {
 	truncateApproxTokens,
 } from "./config";
 import { embeddingFailureNotifier } from "./embedding-notice";
+import { loadMnemopi, loadMnemopiCore, requireMnemopiCore } from "./module";
 import {
 	getMnemopiScopedBanks,
 	getMnemopiScopedDbPaths,
 	getMnemopiSessionState,
-	loadMnemopi,
-	loadMnemopiCore,
 	type MnemopiBankStats,
 	MnemopiSessionState,
 	type MnemopiSessionStateApi,
-	openBankMemory,
+	openBank,
 	renderMnemopiInstructions,
-	requireMnemopiCore,
 	setMnemopiSessionState,
 } from "./state";
 
@@ -54,7 +53,7 @@ import { cfgMemoryBackend } from "../memory-backend/settings";
 import { cfgMnemopiInjectionTokenLimit, cfgMnemopiScoping } from "./settings";
 
 // `/diagnose` is the only user of this subpath; load it lazily alongside the
-// loaders in ./state to keep mnemopi off the CLI startup module graph.
+// loaders in ./module to keep mnemopi off the CLI startup module graph.
 let mnemopiDiagnoseMod: typeof MnemopiDiagnoseNs | undefined;
 
 async function loadMnemopiDiagnose(): Promise<typeof MnemopiDiagnoseNs> {
@@ -102,6 +101,16 @@ async function installMnemopiState(
 		session,
 		hasRecalledForFirstTurn: config.scoping === "project-bound" ? false : inherited?.hasRecalledForFirstTurn,
 	});
+	// A bank that cannot open fails the start before it replaces the session's current state.
+	try {
+		await state.opened();
+		if (session.sessionId !== state.sessionId || cfgMnemopiScoping.get(session.settings) !== config.scoping) {
+			throw new Error("Memory session changed.");
+		}
+	} catch (error) {
+		await state.dispose({ consolidate: false });
+		throw error;
+	}
 	if (config.scoping !== "project-bound") state.lastRecallSnippet = inherited?.lastRecallSnippet;
 	const previous = setMnemopiSessionState(session, state);
 	await previous?.dispose();
@@ -109,7 +118,7 @@ async function installMnemopiState(
 		state.attachSessionListeners();
 		// Promote age-eligible working memory to episodic before the session's
 		// first write can TTL-trim unconsolidated retain/learn rows (#10770).
-		state.promoteEligibleWorkingMemory();
+		await state.promoteEligibleWorkingMemory();
 		return state;
 	} catch (error) {
 		setMnemopiSessionState(session, undefined);
@@ -137,10 +146,10 @@ export async function accessExplicitGeneralMemory(
 	config.scoping = "global";
 	config.bank = "explicit-general-v1";
 	config.globalBank = config.bank;
-	const memory = openBankMemory(config, config.bank, { reconcile: false });
+	const memory = openBank(config, config.bank, { reconcile: false });
 	try {
 		if (action === "retain") {
-			memory.remember(redactMemorySecrets(text), { source: "coding-agent-human", scope: "bank", extract: false, veracity: "stated", memoryType: "fact" });
+			await memory.remember(redactMemorySecrets(text), { source: "coding-agent-human", scope: "bank", extract: false, veracity: "stated", memoryType: "fact" });
 			return "Memory fact stored.";
 		}
 		const results = await memory.recallEnhanced(text, config.recallLimit, { includeFacts: true, channelId: config.bank });
@@ -148,7 +157,7 @@ export async function accessExplicitGeneralMemory(
 			cfgMnemopiScoping.get(session.settings) !== "project-bound") throw new Error("Memory session changed.");
 		return results.map(result => `- ${result.content}`).join("\n") || "No relevant memories found.";
 	} finally {
-		memory.close();
+		await memory.close();
 	}
 }
 
@@ -231,7 +240,7 @@ export const mnemopiBackend: MemoryBackend = {
 			if (session.sessionManager.getProjectBinding()?.state !== "bound" || !state || state.aliasOf) {
 				throw new Error("Project-bound clear requires an authorized parent session");
 			}
-			state.getScopedStats();
+			state.getScopedRetainTarget();
 		}
 		const previous = session ? setMnemopiSessionState(session, undefined) : undefined;
 		const boundRoot = previous?.config.scoping === "project-bound" ? previous.config.projectRoot : undefined;
@@ -293,21 +302,21 @@ export const mnemopiBackend: MemoryBackend = {
 
 	async stats(agentDir, _cwd, session): Promise<string | undefined> {
 		await Promise.all([loadMnemopi(), loadMnemopiCore()]);
-		const banks = collectBankStats(agentDir, session);
+		const banks = await collectBankStats(agentDir, session);
 		if (banks.length === 0) return undefined;
 		return renderMnemopiStats(banks);
 	},
 
 	async diagnose(agentDir, _cwd, session): Promise<string | undefined> {
 		const state = getMnemopiSessionState(session);
-		if (state?.config.scoping === "project-bound") state.getScopedStats();
+		if (state?.config.scoping === "project-bound") state.getScopedRetainTarget();
 		if (session && cfgMnemopiScoping.get(session.settings) === "project-bound" && !state) return undefined;
 		const config = state?.config ?? (session ? loadMnemopiConfig(session.settings, agentDir) : undefined);
 		if (!config) return undefined;
 		const [{ inspectDatabase }] = await Promise.all([loadMnemopiDiagnose(), loadMnemopiCore()]);
 		if (config.scoping === "project-bound") {
 			if (getMnemopiSessionState(session) !== state || !state) return undefined;
-			state.getScopedStats();
+			state.getScopedRetainTarget();
 		}
 		const banks = getMnemopiScopedBanks(config);
 		const dbPaths = getMnemopiScopedDbPaths(config);
@@ -333,7 +342,7 @@ export const mnemopiBackend: MemoryBackend = {
 			};
 		}
 
-		const banks = collectBankStats(agentDir, session);
+		const banks = await collectBankStats(agentDir, session);
 		if (banks.length === 0) {
 			return {
 				backend: "mnemopi",
@@ -390,7 +399,7 @@ export const mnemopiBackend: MemoryBackend = {
 		if (!content) return { backend: "mnemopi", stored: 0, message: "Memory content is empty." };
 		let id: string;
 		try {
-			id = primary.rememberScoped(content, {
+			id = await primary.rememberScoped(content, {
 				source: input.source || "coding-agent-memory-command",
 				importance: normalizeImportance(input.importance),
 				metadata: {
@@ -422,19 +431,20 @@ export const mnemopiBackend: MemoryBackend = {
  * Stats of the session's scoped banks: through its live state (an alias's come from the
  * parent's banks), else from stores opened for this read and closed again.
  */
-function collectBankStats(agentDir: string, session: AgentSession | undefined): MnemopiBankStats[] {
+async function collectBankStats(agentDir: string, session: AgentSession | undefined): Promise<MnemopiBankStats[]> {
 	const state = getMnemopiSessionState(session);
-	if (state) return withLoopPhase("mnemopi.open", () => state.getScopedStats());
+	if (state) return state.getScopedStats();
 	if (!session) return [];
 	if (cfgMnemopiScoping.get(session.settings) === "project-bound") return [];
 	const config = loadMnemopiConfig(session.settings, agentDir);
-	const owned = withLoopPhase("mnemopi.open", () =>
-		getMnemopiScopedBanks(config).map(bank => ({ bank, memory: openBankMemory(config, bank, { reconcile: false }) })),
-	);
+	const owned = getMnemopiScopedBanks(config).map(bank => ({
+		bank,
+		memory: openBank(config, bank, { reconcile: false }),
+	}));
 	try {
-		return owned.map(({ bank, memory }) => ({ bank, stats: memory.getStats() }));
+		return await Promise.all(owned.map(async ({ bank, memory }) => ({ bank, stats: await memory.getStats() })));
 	} finally {
-		for (const { memory } of owned) memory.close();
+		await Promise.allSettled(owned.map(({ memory }) => memory.close()));
 	}
 }
 
@@ -586,11 +596,13 @@ async function resolveMnemopiProviderOptions(
 		embeddings: {
 			...(config.providerOptions.embeddings || undefined),
 			onRequestFailed: embeddingFailureNotifier(session),
-			allowLocal: () => !cfgOffline.get(settings) || session.model?.api === "local-inference",
+			// Mnemopi asks these policy checks synchronously on the store worker; `rpcSync`
+			// lets it block on this thread's answer.
+			allowLocal: rpcSync(() => !cfgOffline.get(settings) || session.model?.api === "local-inference"),
 			// Initializing fastembed can download missing or corrupt files, even when
 			// the cache initially appears complete. Reuse only an already loaded model.
-			allowLocalLoad: () => !cfgOffline.get(settings),
-			allowRemote: baseUrl => {
+			allowLocalLoad: rpcSync(() => !cfgOffline.get(settings)),
+			allowRemote: rpcSync((baseUrl: string) => {
 				if (!cfgOffline.get(settings)) return true;
 				const model = session.model;
 				if (!model?.provider || !model.baseUrl) return false;
@@ -604,7 +616,7 @@ async function resolveMnemopiProviderOptions(
 				} catch {
 					return false;
 				}
-			},
+			}),
 		},
 		embeddingModel: config.providerOptions.embeddingModel,
 		embeddingApiUrl: config.providerOptions.embeddingApiUrl,
@@ -623,7 +635,7 @@ async function resolveMnemopiProviderOptions(
 			...base,
 			llm: {
 				// A custom endpoint has no trusted provider identity.
-				allowRemote: () => !cfgOffline.get(settings),
+				allowRemote: rpcSync(() => !cfgOffline.get(settings)),
 				baseUrl: config.llmBaseUrl,
 				apiKey:
 					config.llmApiKey ??

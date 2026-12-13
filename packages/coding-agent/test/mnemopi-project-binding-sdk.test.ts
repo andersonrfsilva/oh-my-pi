@@ -40,13 +40,13 @@ it("binds native reads between requests and stops recall after a conflicting pro
 	try {
 		const seed = await start(a);
 		expect(seed.sessionManager.getProjectBinding()).toEqual({ state: "bound", root: a });
-		seed.getMnemopiSessionState()!.rememberHumanFact("The deploy host is project-a-canary.");
+		await seed.getMnemopiSessionState()!.rememberHumanFact("The deploy host is project-a-canary.");
 		const aDb = getMnemopiScopedDbPaths(seed.getMnemopiSessionState()!.config)[0]!;
 		await seed.newSession();
 		expect(seed.getMnemopiSessionState()!.sessionId).toBe(seed.sessionId);
 		await seed.dispose();
 		const seedB = await start(b);
-		seedB.getMnemopiSessionState()!.rememberHumanFact("The deploy host is project-b-canary.");
+		await seedB.getMnemopiSessionState()!.rememberHumanFact("The deploy host is project-b-canary.");
 		const bDb = getMnemopiScopedDbPaths(seedB.getMnemopiSessionState()!.config)[0]!;
 		await seedB.dispose();
 		const legacySettings = Settings.isolated({
@@ -56,7 +56,7 @@ it("binds native reads between requests and stops recall after a conflicting pro
 		const legacy = await start(root, legacySettings);
 		await legacy.applyMemoryBackend();
 		const legacyState = legacy.getMnemopiSessionState()!;
-		legacyState.rememberScoped("The deploy host is legacy-canary.");
+		await legacyState.rememberScoped("The deploy host is legacy-canary.");
 		const legacyDb = getMnemopiScopedDbPaths(legacyState.config)[0]!;
 		await legacy.dispose();
 		expect(new Set([aDb, bDb, legacyDb]).size).toBe(3);
@@ -161,7 +161,7 @@ it("retains only verified documents from a clean project run, once across sessio
 	try {
 		const session = await start(a);
 		const state = session.getMnemopiSessionState()!;
-		state.rememberHumanFact(manual);
+		await state.rememberHumanFact(manual);
 		const dbPath = getMnemopiScopedDbPaths(state.config)[0]!;
 		const rows = () => {
 			const db = new Database(dbPath, { readonly: true });
