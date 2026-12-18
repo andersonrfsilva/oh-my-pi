@@ -16,6 +16,8 @@ import { HistoryStorage } from "@oh-my-pi/pi-coding-agent/session/history-storag
 import { closeSessionIndex } from "@oh-my-pi/pi-coding-agent/session/session-index";
 import { disableStartupChrome, toolSession } from "./helpers/Ucodingagen27";
 import { initTheme } from "../src/ui/theme/service";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import { cfgAdvisorEnabled } from "@oh-my-pi/pi-coding-agent/advisor/settings";
 import { getProjectDir, setProjectDir, Snowflake } from "@oh-my-pi/pi-utils";
 import * as utils from "@oh-my-pi/pi-utils";
 import { createModeTerminal } from "./helpers/mode-terminal";
@@ -28,6 +30,12 @@ describe("cfg:// approval prompt wiring", () => {
 	let mode: InteractiveMode | undefined;
 	/** When true the stubbed selector waits for the abort signal instead of answering. */
 	let hangSelector = false;
+	/** When set the stubbed selector expires once it settles (calls `onTimeout`, settles dismissed). */
+	let selectorExpiry: Promise<void> | undefined;
+	/** Runs right after the stubbed selector fires `onTimeout`, before it settles. */
+	let afterSelectorTimeout: (() => void) | undefined;
+	/** The abort signal handed to the latest approval dialog. */
+	let selectorSignal: AbortSignal | undefined;
 
 	beforeEach(async () => {
 		tmp = path.join(os.tmpdir(), `omp-cfg-timeout-${Snowflake.next()}`);
@@ -39,6 +47,9 @@ describe("cfg:// approval prompt wiring", () => {
 		await initTheme();
 		await Settings.init({ inMemory: true, cwd: tmp });
 		hangSelector = false;
+		selectorExpiry = undefined;
+		afterSelectorTimeout = undefined;
+		selectorSignal = undefined;
 	});
 
 	afterEach(async () => {
@@ -62,6 +73,7 @@ describe("cfg:// approval prompt wiring", () => {
 	async function startMode(
 		askTimeout: number | undefined,
 		mcpManager?: MCPManager,
+		eventBus?: EventBus,
 	): Promise<Array<number | undefined>> {
 		testSession = await createTestSession(
 			askTimeout === undefined ? {} : { settingsOverrides: { "ask.timeout": askTimeout } },
@@ -73,18 +85,29 @@ describe("cfg:// approval prompt wiring", () => {
 			undefined,
 			undefined,
 			mcpManager,
-			undefined,
+			eventBus,
 			createModeTerminal({ columns: 200, rows: 60 }).frame,
 		);
 		spyOn(mode, "showHookConfirm").mockResolvedValue(true);
 		const seen: Array<number | undefined> = [];
 		spyOn(ExtensionUiController.prototype, "showCollabAwareSelector").mockImplementation(
-			async (_title: string, _options: unknown, dialogOptions?: { timeout?: number; signal?: AbortSignal }) => {
+			async (
+				_title: string,
+				_options: unknown,
+				dialogOptions?: { timeout?: number; signal?: AbortSignal; onTimeout?: () => void },
+			) => {
 				seen.push(dialogOptions?.timeout);
+				selectorSignal = dialogOptions?.signal;
 				// Mirror the real dialog: a pre-aborted signal settles dismissed
 				// without presenting; otherwise wait for the abort like a user
 				// dismissal that only arrives via stop().
 				if (dialogOptions?.signal?.aborted) return undefined;
+				if (selectorExpiry) {
+					await selectorExpiry;
+					dialogOptions?.onTimeout?.();
+					afterSelectorTimeout?.();
+					return undefined;
+				}
 				if (hangSelector) {
 					const { promise, resolve } = Promise.withResolvers<undefined>();
 					dialogOptions?.signal?.addEventListener("abort", () => resolve(undefined), { once: true });
@@ -111,15 +134,90 @@ describe("cfg:// approval prompt wiring", () => {
 		}
 	}
 
-	function driveWrite(signal?: AbortSignal): Promise<unknown> {
+	function driveWrite(signal?: AbortSignal, value = "true"): Promise<unknown> {
 		const session = toolSession(testSession!.tempDir, {
 			hasUI: true,
 			settingsApproval: true,
 			taskDepth: 0,
 			settings: testSession!.session.settings,
 		});
-		return new CfgProtocolHandler().write(parseInternalUrl("cfg://advisor/enabled"), "true", { session, signal });
+		return new CfgProtocolHandler().write(parseInternalUrl("cfg://advisor/enabled"), value, { session, signal });
 	}
+
+	type RemoteApproval = { timeout?: number; signal: AbortSignal; respond: (allowed: boolean) => void };
+
+	/** A bus whose `cfg:approval` listener captures the first payload. */
+	function remoteBus(): { bus: EventBus; payload: () => Promise<RemoteApproval> } {
+		const bus = new EventBus();
+		const first = Promise.withResolvers<RemoteApproval>();
+		bus.on("cfg:approval", data => first.resolve(data as RemoteApproval));
+		return { bus, payload: () => first.promise };
+	}
+
+	describe("remote cfg:approval bridge", () => {
+		it("remote approval applies once, closes the terminal dialog and never approves the session", async () => {
+			hangSelector = true;
+			const remote = remoteBus();
+			const seen = await startMode(undefined, undefined, remote.bus);
+			const write = driveWrite();
+			await waitForPrompt(seen);
+			(await remote.payload()).respond(true);
+			expect(outcomeOf(await write)).toBe("applied");
+			expect(selectorSignal?.aborted).toBe(true);
+			// A second change prompts again: the remote answer was "once", not "always for this session".
+			hangSelector = false;
+			expect(outcomeOf(await driveWrite(undefined, "false"))).toBe("applied");
+			expect(seen).toHaveLength(2);
+		}, 60_000);
+
+		// The extension denies when its card expires or disappears; the turn must not stay stuck on the terminal dialog.
+		it("remote denial declines and closes the terminal dialog", async () => {
+			hangSelector = true;
+			const remote = remoteBus();
+			const seen = await startMode(undefined, undefined, remote.bus);
+			const write = driveWrite();
+			await waitForPrompt(seen);
+			(await remote.payload()).respond(false);
+			expect(outcomeOf(await write)).toBe("declined");
+			expect(selectorSignal?.aborted).toBe(true);
+		}, 15_000);
+
+		it("ignores a remote answer after the terminal answered", async () => {
+			const remote = remoteBus();
+			await startMode(undefined, undefined, remote.bus);
+			expect(outcomeOf(await driveWrite())).toBe("applied");
+			(await remote.payload()).respond(false);
+			expect(cfgAdvisorEnabled.get(testSession!.session.settings)).toBe(true);
+		}, 60_000);
+
+		it("ignores a remote approval after the turn aborted", async () => {
+			hangSelector = true;
+			const remote = remoteBus();
+			const seen = await startMode(undefined, undefined, remote.bus);
+			const turn = new AbortController();
+			const write = driveWrite(turn.signal);
+			await waitForPrompt(seen);
+			const payload = await remote.payload();
+			turn.abort();
+			payload.respond(true);
+			expect(outcomeOf(await write)).toBe("declined");
+		}, 60_000);
+
+		it("ignores a remote approval after ask.timeout expired", async () => {
+			const expiry = Promise.withResolvers<void>();
+			selectorExpiry = expiry.promise;
+			const remote = remoteBus();
+			const seen = await startMode(1, undefined, remote.bus);
+			const write = driveWrite();
+			await waitForPrompt(seen);
+			const payload = await remote.payload();
+			expect(payload.timeout).toBe(1000);
+			afterSelectorTimeout = () => payload.respond(true);
+			expiry.resolve();
+			await expect(write).rejects.toThrow();
+			expect(cfgAdvisorEnabled.get(testSession!.session.settings)).not.toBe(true);
+		}, 60_000);
+	});
 
 	// #15080: the actual dialog must use the configured deadline, not a fixed 10s.
 	it.each([
