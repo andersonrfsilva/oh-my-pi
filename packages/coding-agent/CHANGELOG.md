@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Mnemopi project binding also counts `bash`: the directory a command ran in (leading `cd`) and the existing files it names. A session binds to the first project with two distinct files that leads every other one, and turns ambiguous only when another project overtakes it, so a file read in passing no longer drops the binding. A file inside a project's `dados/` repository (a `.git` kept only to stop `git clean`) resolves to the project repository above it.
+- Sessions record a display-only `workProject` in the session header (`SessionManager.getWorkProject()`): the leading project among the files the agent touched, including the directory a `bash` command ran in and the existing files it names. It never authorizes memory: Mnemopi still binds only from files native `read`, `write` and `edit` opened. Files under `~/.agents`, `~/.claude` and `~/.omp` (skills, agent config) are evidence for neither, and a file inside a project's `dados/` repository resolves to the project repository above it.
 - Mnemopi project binding now counts files changed with `edit` (not only `read` and `write`) and ignores reads of internal URLs such as `skill://`, so sessions started in a category parent bind to the project they work on instead of staying pending or turning ambiguous after reading a skill.
 
 ## [19.6.0] - 2026-12-12

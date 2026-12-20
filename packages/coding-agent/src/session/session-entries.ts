@@ -89,6 +89,8 @@ export interface SessionHeader {
 	projectBinding?: ProjectBinding;
 	/** Internal revision and branch entry at the most recent binding transition. */
 	projectBindingTransition?: { revision: number; entryId: string | null };
+	/** Project the session works in, for display only (apps); never authorizes memory. */
+	workProject?: string;
 	/**
 	 * Set when another client started the session ({@link SessionOrigin}); only that client lists it, so the
 	 * terminal's resume picker, `--continue`, recent sessions and ACP listings skip it. An explicit

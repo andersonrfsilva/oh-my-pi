@@ -20,7 +20,7 @@ it("binds native reads between requests and stops recall after a conflicting pro
 	const b = path.join(projects, "b");
 	const agentDir = path.join(root, "agent");
 	for (const dir of [a, b, agentDir]) fs.mkdirSync(dir, { recursive: true });
-	for (const [dir, names] of [[a, ["one.txt", "two.txt"]], [b, ["other.txt", "more.txt", "last.txt"]]] as const) {
+	for (const [dir, names] of [[a, ["one.txt", "two.txt"]], [b, ["other.txt"]]] as const) {
 		for (const name of names) fs.writeFileSync(path.join(dir, name), name);
 	}
 	const settings = Settings.isolated({
@@ -68,10 +68,7 @@ it("binds native reads between requests and stops recall after a conflicting pro
 				{ type: "toolCall", id: "read-one", name: "read", arguments: { path: path.join(a, "one.txt") } },
 				{ type: "toolCall", id: "read-two", name: "read", arguments: { path: path.join(a, "two.txt") } },
 			] },
-			// One file of B in passing keeps the binding to A; B overtaking A (3 > 2) makes it ambiguous.
-			{ content: ["other.txt", "more.txt", "last.txt"].map(name => (
-				{ type: "toolCall" as const, id: `read-${name}`, name: "read", arguments: { path: path.join(b, name) } }
-			)) },
+			{ content: [{ type: "toolCall", id: "read-other", name: "read", arguments: { path: path.join(b, "other.txt") } }] },
 			{ content: ["done"] },
 		] });
 		session.agent.streamFn = mock.stream;
@@ -98,6 +95,45 @@ it("binds native reads between requests and stops recall after a conflicting pro
 			}
 		}
 		expect(session.sessionManager.getCwd()).toBe(root);
+	} finally {
+		await kit.disposeSessions();
+		resetMemoryForTests();
+		AgentStorage.close();
+		await kit[Symbol.asyncDispose]();
+	}
+});
+
+it("names the work project from bash without binding memory or recalling it", async () => {
+	const kit = new LeanSessionKit("@work-project-sdk-", { keys: ["openai"] });
+	const root = kit.dir.path();
+	const projects = path.join(root, "projects");
+	const a = path.join(projects, "a");
+	const agentDir = path.join(root, "agent");
+	for (const dir of [a, agentDir]) fs.mkdirSync(dir, { recursive: true });
+	for (const name of ["one.txt", "two.txt"]) fs.writeFileSync(path.join(a, name), name);
+	const settings = Settings.isolated({
+		"memory.backend": "mnemopi", "mnemopi.scoping": "project-bound", "mnemopi.projectRoots": [projects],
+		"mnemopi.noEmbeddings": true, "mnemopi.llmMode": "none", "mnemopi.recallRelevance": "off",
+		"mnemopi.autoRetain": false, "compaction.enabled": false,
+	});
+	const start = (cwd: string, toolNames: string[]) => kit.start({
+		cwd, agentDir, settings, sessionManager: SessionManager.create(cwd, path.join(root, "sessions")), toolNames, rules: [],
+	});
+	try {
+		const seed = await start(a, ["read"]);
+		await seed.getMnemopiSessionState()!.rememberHumanFact("The deploy host is work-project-canary.");
+		await seed.dispose();
+		const session = await start(root, ["read"]);
+		// What the bash wrapper reports for `cat projects/a/one.txt projects/a/two.txt`: display evidence only.
+		// (The bash tool itself needs the native shell build, absent from this test runtime.)
+		for (const name of ["one.txt", "two.txt"]) session.observeProjectFile(path.join(a, name), false, false, false);
+		const mock = createMockModel({ responses: [{ content: ["done"] }] });
+		session.agent.streamFn = mock.stream;
+		await session.prompt("Summarize the deploy host.");
+		expect(mock.calls.length).toBe(1);
+		expect(mock.calls[0]!.context.systemPrompt!.join("\n")).not.toContain("work-project-canary");
+		expect(session.sessionManager.getProjectBinding()).toEqual({ state: "pending" });
+		expect(session.sessionManager.getWorkProject()).toBe(fs.realpathSync(a));
 	} finally {
 		await kit.disposeSessions();
 		resetMemoryForTests();

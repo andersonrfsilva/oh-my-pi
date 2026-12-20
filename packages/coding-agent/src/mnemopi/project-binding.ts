@@ -132,56 +132,60 @@ function bashProjectPaths(input: unknown, ranIn: unknown, cwd: string): { file: 
 	return out;
 }
 
-/**
- * Evidence accumulator by plurality; callers persist each changed binding. Agents touch other projects in passing
- * (a catalogue lookup, a shared library), so a stray file must not end the session's binding:
- * - pending binds the first root with two distinct observed units that leads every other root;
- * - bound turns ambiguous (for good) only when another root gathers more units than the bound one.
- * A prompt path is one unit for its root, never enough to bind on its own.
- */
+/** Conservative evidence accumulator; callers persist each changed binding. */
 export class ProjectBindingDetector {
 	binding: ProjectBinding;
-	readonly #units = new Map<string, Set<string>>();
+	readonly #files = new Set<string>();
+	#candidate: string | undefined;
+	#hint: string | undefined;
 
 	constructor(binding: ProjectBinding = { state: "pending" }) {
 		this.binding = binding;
-		// A restored binding had at least the two units that made it.
-		if (binding.state === "bound") this.#units.set(binding.root, new Set(["restored:1", "restored:2"]));
 	}
 
 	hint(roots: Set<string>): ProjectBinding {
-		for (const root of roots) this.#add(root, `hint:${root}`);
-		return this.#decide();
+		if (this.binding.state === "ambiguous" || roots.size === 0) return this.binding;
+		if (roots.size > 1) return (this.binding = { state: "ambiguous" });
+		const root = roots.values().next().value!;
+		const previous = this.binding.state === "bound" ? this.binding.root : this.#candidate ?? this.#hint;
+		if (previous && previous !== root) return (this.binding = { state: "ambiguous" });
+		this.#hint = root;
+		return this.binding;
 	}
 
 	observe(file: string, root: string): ProjectBinding {
-		this.#add(root, file);
-		return this.#decide();
+		if (this.binding.state === "ambiguous") return this.binding;
+		const previous = this.binding.state === "bound" ? this.binding.root : this.#candidate ?? this.#hint;
+		if (previous && previous !== root) return (this.binding = { state: "ambiguous" });
+		if (this.binding.state === "bound") return this.binding;
+		this.#candidate = root;
+		this.#files.add(file);
+		if (this.#files.size >= 2) this.binding = { state: "bound", root };
+		return this.binding;
+	}
+}
+
+/**
+ * Display-only project of the session (`workProject`): where the agent works, `bash` included. Never authorizes
+ * memory. Agents touch other projects in passing, so it follows the leader: a root needs two distinct units and
+ * replaces the current one only by gathering strictly more.
+ */
+export class WorkProjectDetector {
+	root: string | undefined;
+	readonly #units = new Map<string, Set<string>>();
+
+	constructor(root?: string) {
+		this.root = root;
+		// A restored project had at least the two units that made it.
+		if (root) this.#units.set(root, new Set(["restored:1", "restored:2"]));
 	}
 
-	#add(root: string, unit: string): void {
-		if (this.binding.state === "ambiguous") return;
+	observe(unit: string, root: string): string | undefined {
 		const units = this.#units.get(root) ?? new Set<string>();
 		units.add(unit);
 		this.#units.set(root, units);
-	}
-
-	#decide(): ProjectBinding {
-		if (this.binding.state === "ambiguous") return this.binding;
-		const count = (root: string) => this.#units.get(root)?.size ?? 0;
-		if (this.binding.state === "bound") {
-			const bound = this.binding.root;
-			if ([...this.#units.keys()].some(root => root !== bound && count(root) > count(bound))) {
-				this.binding = { state: "ambiguous" };
-			}
-			return this.binding;
-		}
-		for (const [root, units] of this.#units) {
-			const observed = [...units].filter(unit => !unit.startsWith("hint:")).length;
-			if (observed >= 2 && [...this.#units.keys()].every(other => other === root || count(other) < units.size)) {
-				return (this.binding = { state: "bound", root });
-			}
-		}
-		return this.binding;
+		const current = this.root ? (this.#units.get(this.root)?.size ?? 0) : 1;
+		if (root !== this.root && units.size >= 2 && units.size > current) this.root = root;
+		return this.root;
 	}
 }

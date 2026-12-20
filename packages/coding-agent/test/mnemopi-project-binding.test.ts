@@ -1,30 +1,28 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ProjectBindingDetector, projectFilesOfToolResult, projectRootsInPrompt, resolveProjectRoot } from "@oh-my-pi/pi-coding-agent/mnemopi/project-binding";
+import { ProjectBindingDetector, projectFilesOfToolResult, projectRootsInPrompt, resolveProjectRoot, WorkProjectDetector } from "@oh-my-pi/pi-coding-agent/mnemopi/project-binding";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 describe("project binding", () => {
-	it("binds the leading root and stops only when another root overtakes it", () => {
+	it("requires distinct files and stops on another root", () => {
 		const detector = new ProjectBindingDetector();
 		expect(detector.observe("/a/one", "/a")).toEqual({ state: "pending" });
 		expect(detector.observe("/a/one", "/a")).toEqual({ state: "pending" });
 		expect(detector.observe("/a/two", "/a")).toEqual({ state: "bound", root: "/a" });
-		// A file of another project in passing keeps the binding.
-		expect(detector.observe("/b/one", "/b")).toEqual({ state: "bound", root: "/a" });
-		expect(detector.observe("/b/two", "/b")).toEqual({ state: "bound", root: "/a" });
-		expect(detector.observe("/b/three", "/b")).toEqual({ state: "ambiguous" });
+		expect(detector.observe("/b/one", "/b")).toEqual({ state: "ambiguous" });
 		expect(detector.observe("/a/three", "/a")).toEqual({ state: "ambiguous" });
 	});
 
-	it("binds only a strict leader and keeps a restored binding", () => {
-		const tied = new ProjectBindingDetector();
-		tied.observe("/a/one", "/a");
-		tied.observe("/b/one", "/b");
-		expect(tied.observe("/b/two", "/b")).toEqual({ state: "bound", root: "/b" });
-		const restored = new ProjectBindingDetector({ state: "bound", root: "/a" });
-		expect(restored.observe("/b/one", "/b")).toEqual({ state: "bound", root: "/a" });
+	it("follows the leading project for display without authorizing memory", () => {
+		const work = new WorkProjectDetector();
+		expect(work.observe("/a/one", "/a")).toBeUndefined();
+		expect(work.observe("/a/two", "/a")).toBe("/a");
+		expect(work.observe("/b/one", "/b")).toBe("/a");
+		expect(work.observe("/b/two", "/b")).toBe("/a");
+		expect(work.observe("/b/three", "/b")).toBe("/b");
+		expect(new WorkProjectDetector("/a").observe("/b/one", "/b")).toBe("/a");
 	});
 
 	it("takes evidence from bash commands and the directory they ran in", () => {
@@ -86,9 +84,7 @@ describe("project binding", () => {
 		expect(projectRootsInPrompt("leia o anexo e project/file", [temp.path()], [], temp.path())).toEqual(new Set([project]));
 		const detector = new ProjectBindingDetector();
 		detector.hint(projectRootsInPrompt(`Veja ${file}`, [temp.path()], []));
-		// The hinted project leads by one unit: another root needs one more file to overtake it.
-		expect(detector.observe("/other/one", "/other")).toEqual({ state: "pending" });
-		expect(detector.observe("/other/two", "/other")).toEqual({ state: "bound", root: "/other" });
+		expect(detector.observe("/other/file", "/other")).toEqual({ state: "ambiguous" });
 	});
 
 	it("uses the innermost repository and the primary worktree", () => {

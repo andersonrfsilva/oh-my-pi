@@ -251,7 +251,7 @@ import type { DaemonCompletionEvent } from "../daemon/protocol";
 import { MEMORY_RECALL_CHANGES_MESSAGE_TYPE } from "../memory-backend/recall-entry";
 import { cfgMemoryBackend } from "../memory-backend/settings";
 import { shutdownMnemopiEmbedClient } from "../mnemopi/embed-client";
-import { ProjectBindingDetector, projectRootsInPrompt, resolveProjectRoot } from "../mnemopi/project-binding";
+import { ProjectBindingDetector, projectRootsInPrompt, resolveProjectRoot, WorkProjectDetector } from "../mnemopi/project-binding";
 import { projectFactDocument, readVerifiedProjectFacts } from "../mnemopi/project-facts";
 import {
 	cfgMnemopiAutoRetainVerifiedFacts,
@@ -1829,6 +1829,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#projectBindingDirty = false;
 	#projectBindingPersistence: Promise<void> = Promise.resolve();
 	#projectBindingPrompt = "";
+	#workProject: { sessionId: string; detector: WorkProjectDetector } | undefined;
 	#projectFactDocuments: { root: string; paths: Map<string, { stat: fs.Stats; facts: string[] }> } | undefined;
 	readonly rawSseDebugBuffer: RawSseDebugBuffer;
 	/** The main loop's provider request in flight, traced for the transcript's connection line. */
@@ -4347,17 +4348,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 	}
 
-	/** `directory`: a directory counts too (the one a `bash` command ran in), never as a verified read. */
-	observeProjectFile(file: string, verifiedRead = false, directory = false): void {
-		const detector = this.#projectBindingDetector;
-		if (!detector || detector.binding.state === "ambiguous") return;
+	/**
+	 * Evidence of the project the session works in. Every observation feeds the display-only `workProject`;
+	 * only `memory` evidence (files a native read/write/edit opened) can bind project memory. `directory`: the
+	 * directory a `bash` command ran in counts for display. Harness files (skills, agent config) are never evidence.
+	 */
+	observeProjectFile(file: string, verifiedRead = false, directory = false, memory = true): void {
 		try {
 			const real = fs.realpathSync(file);
 			const stat = fs.statSync(real);
 			if (!stat.isFile() && !(directory && stat.isDirectory())) return;
-			if (!stat.isFile()) verifiedRead = false;
-			const root = resolveProjectRoot(file, cfgMnemopiProjectRoots.get(this.settings), cfgMnemopiProjectExclude.get(this.settings));
+			const home = os.homedir();
+			const excluded = [
+				...cfgMnemopiProjectExclude.get(this.settings),
+				...[".agents", ".claude", ".omp"].map(dir => path.join(home, dir)),
+			];
+			const root = resolveProjectRoot(file, cfgMnemopiProjectRoots.get(this.settings), excluded);
 			if (!root) return;
+			if (this.#workProject?.sessionId !== this.sessionId) {
+				this.#workProject = { sessionId: this.sessionId, detector: new WorkProjectDetector(this.sessionManager.getWorkProject()) };
+			}
+			const work = this.#workProject.detector.observe(real, root);
+			if (work && work !== this.sessionManager.getWorkProject()) {
+				this.sessionManager.setWorkProject(work).catch(error => logger.warn("Work project persistence failed", { error: String(error) }));
+			}
+			const detector = this.#projectBindingDetector;
+			if (!memory || !stat.isFile() || !detector || detector.binding.state === "ambiguous") return;
 			const previous = detector.binding;
 			const binding = detector.observe(real, root);
 			this.#updateProjectBinding(previous);
