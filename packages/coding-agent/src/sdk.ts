@@ -209,6 +209,7 @@ import { resolveMCPToolAlias } from "./mcp/tool-bridge";
 import { createSessionMemoryRuntimeContext, resolveMemoryBackend } from "./memory-backend";
 import { cfgMemoryBackend } from "./memory-backend/settings";
 import { MEMORY_BACKEND_TOOL_NAMES } from "./memory-backend/tool-names";
+import { projectFilesOfToolResult } from "./mnemopi/project-binding";
 import type { MnemopiSessionStateApi } from "./mnemopi/state";
 import autolearnCaptureRefused from "./prompts/system/autolearn-capture-refused.md" with { type: "text" };
 import mcpToolCommandGuidanceTemplate from "./prompts/system/mcp-tool-command-guidance.md" with { type: "text" };
@@ -4393,16 +4394,16 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		}
 		// Observe only the actual native implementations, never an extension with the same name.
 		if (taskDepth === 0) {
-			for (const name of ["read", "write"]) {
+			for (const name of ["read", "write", "edit"]) {
 				const tool = nativeToolsByName.get(name);
 				if (!tool) continue;
 				const execute = tool.execute;
 				tool.execute = async (...args) => {
 					const result = await execute.apply(tool, args);
-					const source = result.details?.meta?.source;
-					const resolvedPath = result.details?.resolvedPath ?? (source?.type === "path" ? source.value : undefined);
-					if (hasSession && typeof resolvedPath === "string") {
-						session.observeProjectFile(resolvedPath, name === "read" && result.isError !== true);
+					if (hasSession) {
+						for (const { file, verifiedRead } of projectFilesOfToolResult(name, result)) {
+							session.observeProjectFile(file, verifiedRead);
+						}
 					}
 					return result;
 				};

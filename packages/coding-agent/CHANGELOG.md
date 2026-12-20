@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Mnemopi project binding now counts files changed with `edit` (not only `read` and `write`) and ignores reads of internal URLs such as `skill://`, so sessions started in a category parent bind to the project they work on instead of staying pending or turning ambiguous after reading a skill.
+
 ## [19.6.0] - 2026-12-12
 
 ### Added

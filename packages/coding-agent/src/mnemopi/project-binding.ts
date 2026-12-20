@@ -68,6 +68,38 @@ export function projectRootsInPrompt(prompt: string, roots: readonly string[], e
 	return found;
 }
 
+interface ObservedToolResult {
+	isError?: boolean;
+	details?: {
+		resolvedPath?: unknown;
+		path?: unknown;
+		perFileResults?: readonly { path?: unknown }[];
+		meta?: { source?: { type?: string; value?: unknown } };
+	};
+}
+
+/**
+ * Files a native read/write/edit result is evidence for. Internal URLs (skill://, omp://, local://…) are
+ * harness resources, not the session's project: a skill file under a category would bind or split every session.
+ */
+export function projectFilesOfToolResult(
+	name: string,
+	result: ObservedToolResult,
+): { file: string; verifiedRead: boolean }[] {
+	const details = result.details;
+	if (!details || details.meta?.source?.type === "internal") return [];
+	if (name === "edit") {
+		if (result.isError) return [];
+		const paths = details.perFileResults?.map(entry => entry.path) ?? [details.path];
+		return paths
+			.filter((file): file is string => typeof file === "string" && path.isAbsolute(file))
+			.map(file => ({ file, verifiedRead: false }));
+	}
+	const source = details.meta?.source;
+	const file = details.resolvedPath ?? (source?.type === "path" ? source.value : undefined);
+	return typeof file === "string" ? [{ file, verifiedRead: name === "read" && result.isError !== true }] : [];
+}
+
 /** Conservative evidence accumulator; callers persist each changed binding. */
 export class ProjectBindingDetector {
 	binding: ProjectBinding;

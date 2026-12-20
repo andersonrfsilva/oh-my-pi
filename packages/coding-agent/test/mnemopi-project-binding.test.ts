@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ProjectBindingDetector, projectRootsInPrompt, resolveProjectRoot } from "@oh-my-pi/pi-coding-agent/mnemopi/project-binding";
+import { ProjectBindingDetector, projectFilesOfToolResult, projectRootsInPrompt, resolveProjectRoot } from "@oh-my-pi/pi-coding-agent/mnemopi/project-binding";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
@@ -13,6 +13,28 @@ describe("project binding", () => {
 		expect(detector.observe("/a/two", "/a")).toEqual({ state: "bound", root: "/a" });
 		expect(detector.observe("/b/one", "/b")).toEqual({ state: "ambiguous" });
 		expect(detector.observe("/a/three", "/a")).toEqual({ state: "ambiguous" });
+	});
+
+	it("counts edits and ignores internal URL reads", () => {
+		const skill = {
+			details: {
+				resolvedPath: "/cat/skills/s/SKILL.md",
+				meta: { source: { type: "internal", value: "skill://s" } },
+			},
+		};
+		expect(projectFilesOfToolResult("read", skill)).toEqual([]);
+		expect(projectFilesOfToolResult("read", { details: { resolvedPath: "/p/a" } })).toEqual([
+			{ file: "/p/a", verifiedRead: true },
+		]);
+		expect(projectFilesOfToolResult("edit", { details: { path: "/p/a" } })).toEqual([
+			{ file: "/p/a", verifiedRead: false },
+		]);
+		expect(
+			projectFilesOfToolResult("edit", { details: { perFileResults: [{ path: "/p/a" }, { path: "/q/b" }] } }).map(
+				f => f.file,
+			),
+		).toEqual(["/p/a", "/q/b"]);
+		expect(projectFilesOfToolResult("edit", { isError: true, details: { path: "/p/a" } })).toEqual([]);
 	});
 
 	it("treats prompt paths as hints and ignores attachment notices", () => {
