@@ -4347,13 +4347,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 	}
 
-	observeProjectFile(file: string, verifiedRead = false): void {
+	/** `directory`: a directory counts too (the one a `bash` command ran in), never as a verified read. */
+	observeProjectFile(file: string, verifiedRead = false, directory = false): void {
 		const detector = this.#projectBindingDetector;
 		if (!detector || detector.binding.state === "ambiguous") return;
 		try {
 			const real = fs.realpathSync(file);
 			const stat = fs.statSync(real);
-			if (!stat.isFile()) return;
+			if (!stat.isFile() && !(directory && stat.isDirectory())) return;
+			if (!stat.isFile()) verifiedRead = false;
 			const root = resolveProjectRoot(file, cfgMnemopiProjectRoots.get(this.settings), cfgMnemopiProjectExclude.get(this.settings));
 			if (!root) return;
 			const previous = detector.binding;

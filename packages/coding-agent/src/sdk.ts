@@ -4394,15 +4394,16 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		}
 		// Observe only the actual native implementations, never an extension with the same name.
 		if (taskDepth === 0) {
-			for (const name of ["read", "write", "edit"]) {
+			for (const name of ["read", "write", "edit", "bash"]) {
 				const tool = nativeToolsByName.get(name);
 				if (!tool) continue;
 				const execute = tool.execute;
 				tool.execute = async (...args) => {
 					const result = await execute.apply(tool, args);
 					if (hasSession) {
-						for (const { file, verifiedRead } of projectFilesOfToolResult(name, result)) {
-							session.observeProjectFile(file, verifiedRead);
+						const files = projectFilesOfToolResult(name, result, args[1], session.sessionManager.getCwd());
+						for (const { file, verifiedRead, directory } of files) {
+							session.observeProjectFile(file, verifiedRead, directory);
 						}
 					}
 					return result;

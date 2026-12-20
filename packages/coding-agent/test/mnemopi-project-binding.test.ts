@@ -6,13 +6,52 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 describe("project binding", () => {
-	it("requires distinct files and stops on another root", () => {
+	it("binds the leading root and stops only when another root overtakes it", () => {
 		const detector = new ProjectBindingDetector();
 		expect(detector.observe("/a/one", "/a")).toEqual({ state: "pending" });
 		expect(detector.observe("/a/one", "/a")).toEqual({ state: "pending" });
 		expect(detector.observe("/a/two", "/a")).toEqual({ state: "bound", root: "/a" });
-		expect(detector.observe("/b/one", "/b")).toEqual({ state: "ambiguous" });
+		// A file of another project in passing keeps the binding.
+		expect(detector.observe("/b/one", "/b")).toEqual({ state: "bound", root: "/a" });
+		expect(detector.observe("/b/two", "/b")).toEqual({ state: "bound", root: "/a" });
+		expect(detector.observe("/b/three", "/b")).toEqual({ state: "ambiguous" });
 		expect(detector.observe("/a/three", "/a")).toEqual({ state: "ambiguous" });
+	});
+
+	it("binds only a strict leader and keeps a restored binding", () => {
+		const tied = new ProjectBindingDetector();
+		tied.observe("/a/one", "/a");
+		tied.observe("/b/one", "/b");
+		expect(tied.observe("/b/two", "/b")).toEqual({ state: "bound", root: "/b" });
+		const restored = new ProjectBindingDetector({ state: "bound", root: "/a" });
+		expect(restored.observe("/b/one", "/b")).toEqual({ state: "bound", root: "/a" });
+	});
+
+	it("takes evidence from bash commands and the directory they ran in", () => {
+		const files = projectFilesOfToolResult(
+			"bash",
+			{ details: { cwd: "/w/p" } },
+			{ command: "rg -n x src/a.ts '/abs/b.md' $D/c *.ts {a,b}/d --flag=e/f ~/g/h https://x.y/z" },
+			"/w",
+		);
+		expect(files).toEqual([
+			{ file: "/w/p", verifiedRead: false, directory: true },
+			{ file: "/w/p/src/a.ts", verifiedRead: false },
+			{ file: "/abs/b.md", verifiedRead: false },
+			{ file: path.join(process.env.HOME ?? "", "g/h"), verifiedRead: false },
+		]);
+		expect(projectFilesOfToolResult("bash", { isError: true }, { command: "cat a/b" }, "/w")).toEqual([]);
+	});
+
+	it("uses the project repository for a file in its dados/ repository", () => {
+		using temp = TempDir.createSync("@project-binding-marker-");
+		const project = path.join(temp.path(), "project");
+		const data = path.join(project, "dados");
+		fs.mkdirSync(data, { recursive: true });
+		for (const dir of [project, data]) expect(Bun.spawnSync(["git", "init", "-q", dir]).exitCode).toBe(0);
+		expect(Bun.spawnSync(["git", "-C", project, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "initial"]).exitCode).toBe(0);
+		fs.writeFileSync(path.join(data, "file"), "ok");
+		expect(resolveProjectRoot(path.join(data, "file"))).toBe(fs.realpathSync(project));
 	});
 
 	it("counts edits and ignores internal URL reads", () => {
@@ -47,7 +86,9 @@ describe("project binding", () => {
 		expect(projectRootsInPrompt("leia o anexo e project/file", [temp.path()], [], temp.path())).toEqual(new Set([project]));
 		const detector = new ProjectBindingDetector();
 		detector.hint(projectRootsInPrompt(`Veja ${file}`, [temp.path()], []));
-		expect(detector.observe("/other/file", "/other")).toEqual({ state: "ambiguous" });
+		// The hinted project leads by one unit: another root needs one more file to overtake it.
+		expect(detector.observe("/other/one", "/other")).toEqual({ state: "pending" });
+		expect(detector.observe("/other/two", "/other")).toEqual({ state: "bound", root: "/other" });
 	});
 
 	it("uses the innermost repository and the primary worktree", () => {

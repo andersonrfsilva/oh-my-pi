@@ -20,7 +20,7 @@ it("binds native reads between requests and stops recall after a conflicting pro
 	const b = path.join(projects, "b");
 	const agentDir = path.join(root, "agent");
 	for (const dir of [a, b, agentDir]) fs.mkdirSync(dir, { recursive: true });
-	for (const [dir, names] of [[a, ["one.txt", "two.txt"]], [b, ["other.txt"]]] as const) {
+	for (const [dir, names] of [[a, ["one.txt", "two.txt"]], [b, ["other.txt", "more.txt", "last.txt"]]] as const) {
 		for (const name of names) fs.writeFileSync(path.join(dir, name), name);
 	}
 	const settings = Settings.isolated({
@@ -68,7 +68,10 @@ it("binds native reads between requests and stops recall after a conflicting pro
 				{ type: "toolCall", id: "read-one", name: "read", arguments: { path: path.join(a, "one.txt") } },
 				{ type: "toolCall", id: "read-two", name: "read", arguments: { path: path.join(a, "two.txt") } },
 			] },
-			{ content: [{ type: "toolCall", id: "read-other", name: "read", arguments: { path: path.join(b, "other.txt") } }] },
+			// One file of B in passing keeps the binding to A; B overtaking A (3 > 2) makes it ambiguous.
+			{ content: ["other.txt", "more.txt", "last.txt"].map(name => (
+				{ type: "toolCall" as const, id: `read-${name}`, name: "read", arguments: { path: path.join(b, name) } }
+			)) },
 			{ content: ["done"] },
 		] });
 		session.agent.streamFn = mock.stream;
