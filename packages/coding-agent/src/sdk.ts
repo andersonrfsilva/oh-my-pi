@@ -4403,8 +4403,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					if (hasSession) {
 						const files = projectFilesOfToolResult(name, result, args[1], session.sessionManager.getCwd());
 						for (const { file, verifiedRead, directory } of files) {
-							// Paths named in a command are display evidence only: text never authorizes memory.
-							session.observeProjectFile(file, verifiedRead, directory, name !== "bash");
+							session.observeProjectFile(file, verifiedRead, directory);
 						}
 					}
 					return result;

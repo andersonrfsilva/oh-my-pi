@@ -1050,7 +1050,6 @@ export type ReadonlySessionManager = Pick<
 	| "getBranch"
 	| "getHeader"
 	| "getProjectBinding"
-	| "getWorkProject"
 	| "getEntries"
 	| "getTree"
 	| "getUsageStatistics"
@@ -3357,7 +3356,6 @@ export class SessionManager {
 			cwd: this.#cwd,
 			projectBinding: this.#header.projectBinding,
 			projectBindingTransition: this.#header.projectBindingTransition,
-			workProject: this.#header.workProject,
 			origin: this.#origin,
 			additionalDirectories: this.#additionalDirectories.length > 0 ? [...this.#additionalDirectories] : undefined,
 			parentSession: parentSessionId,
@@ -5093,19 +5091,6 @@ export class SessionManager {
 	getProjectBinding(): SessionHeader["projectBinding"] {
 		const binding = this.#header.projectBinding;
 		return binding && { ...binding };
-	}
-
-	getWorkProject(): string | undefined {
-		return this.#header.workProject;
-	}
-
-	async setWorkProject(root: string): Promise<void> {
-		using _writer = this.#moveWriter.enter();
-		if (this.#header.workProject === root) return;
-		this.#header.workProject = root;
-		if (!this.#persist || !this.#sessionFile || !this.#shouldHaveSessionFile()) return;
-		this.#rewriteRequired = true;
-		await this.#rewriteAtomically();
 	}
 
 	async setProjectBinding(binding: NonNullable<SessionHeader["projectBinding"]>): Promise<void> {
