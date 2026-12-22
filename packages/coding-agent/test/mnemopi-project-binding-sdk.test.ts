@@ -270,7 +270,10 @@ it("retains only verified documents from a clean project run, once across sessio
 		).toEqual([factA, manual].sort());
 
 		commitFacts(a, laterFact);
-		await prompt(next, [document(a), document(b)]);
+		// A bound session turns ambiguous only when another root outnumbers it (A holds 3 units here).
+		const others = [1, 2, 3].map(i => path.join(b, `docs/note-${i}.md`));
+		for (const file of others) fs.writeFileSync(file, "note\n");
+		await prompt(next, [document(a), document(b), ...others]);
 		expect(next.sessionManager.getProjectBinding()).toEqual({ state: "ambiguous" });
 		expect(
 			rows()
