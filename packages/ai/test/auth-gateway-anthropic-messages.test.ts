@@ -452,7 +452,9 @@ describe("anthropic-messages encodeStream", () => {
 		const message = assistant(calls, { stopReason: "toolUse" });
 		const frames = await readSse(encodeStream(streamOf(eventsFor(message, { argumentDeltas: false })), "m"));
 		const inputs = dataOf(frames, "content_block_delta").map(data => data.delta);
-		expect(inputs).toEqual(calls.map(call => ({ type: "input_json_delta", partial_json: JSON.stringify(call.arguments) })));
+		expect(inputs).toEqual(
+			calls.map(call => ({ type: "input_json_delta", partial_json: JSON.stringify(call.arguments) })),
+		);
 	});
 
 	it("emits thinking, signature, text, and tool_use input deltas inside a full message envelope", async () => {

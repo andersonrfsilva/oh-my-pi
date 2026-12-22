@@ -201,7 +201,13 @@ export function computeMnemopiBankScope(
 			};
 		case "project-bound":
 			const boundBank = limitBankName(`v1-${project}`);
-			return { baseBank: boundBank, bank: boundBank, globalBank: boundBank, retainBank: boundBank, recallBanks: [boundBank] };
+			return {
+				baseBank: boundBank,
+				bank: boundBank,
+				globalBank: boundBank,
+				retainBank: boundBank,
+				recallBanks: [boundBank],
+			};
 	}
 }
 

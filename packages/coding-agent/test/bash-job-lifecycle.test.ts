@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { AsyncJobManager } from "../src/async";
+import { buildJobResult } from "../src/async/job-control";
 import { Settings } from "../src/config/settings";
 import type { ToolSession } from "../src/tools";
 import { BashTool } from "../src/tools/bash";
@@ -111,6 +112,19 @@ it("publishes the still-live child of a handed-off unit to its current owner", a
 	expect(manager.cancel(inner.id, { ownerId: "worker" })).toBe(false);
 	expect(manager.cancel(inner.id, { ownerId: "parent" })).toBe(true);
 	await inner.promise;
+});
+
+it("lists an auto-backgrounded finite-timeout command with its deadline, not as unbounded", async () => {
+	const tool = new BashTool(session());
+	// A 1.2s timeout leaves a 0.2s foreground window before the call backgrounds the run.
+	const result = await tool.execute("timed", { command: "sleep 30", timeout: 1.2 });
+	const jobId = result.details?.async?.jobId;
+	const job = jobId && manager.getJob(jobId);
+	if (!job) throw new Error("expected a backgrounded job");
+	const snapshot = buildJobResult(session(), manager, "wait", [job], []).content[0];
+	const row = (snapshot?.type === "text" ? snapshot.text : "").split("\n").find(line => line.includes(job.id));
+	expect(row).toMatch(/; deadline in \S+;/);
+	expect(row).not.toContain("no deadline");
 });
 
 it("keeps the absolute finite deadline after the root spent part of it in the foreground", async () => {
@@ -233,6 +247,83 @@ it.skipIf(process.platform === "win32")(
 	},
 	10_000,
 );
+
+it("spills a settled shell child with more than 20 lines to a local artifact", async () => {
+	const artifactPath = dir.join("artifacts", "7.log");
+	const tool = new BashTool({
+		...session(),
+		allocateOutputArtifact: async () => ({ id: "7", path: artifactPath }),
+	});
+	const result = await tool.execute("seq-child", { command: "seq 1 300 &" });
+	const child = result.details?.backgroundJobs?.[0];
+	if (!child) throw new Error("expected a published shell child");
+	await manager.waitForAll();
+	const job = manager.getJob(child.id);
+	if (!job) throw new Error("expected the settled child row");
+	expect(job.resultTail?.uri).toBe("local://7.log");
+	expect(job.resultTail?.spilled).toBe(true);
+	const spilled = await Bun.file(artifactPath).text();
+	expect(spilled.trimEnd().split("\n")).toHaveLength(300);
+	expect(spilled).toContain("1\n2\n");
+	expect(spilled.trimEnd().endsWith("300")).toBe(true);
+	await manager.dispose();
+});
+
+it("spills a settled shell child with 20 lines or fewer to a local artifact", async () => {
+	const artifactPath = dir.join("artifacts", "8.log");
+	const tool = new BashTool({
+		...session(),
+		allocateOutputArtifact: async () => ({ id: "8", path: artifactPath }),
+	});
+	const result = await tool.execute("short-child", { command: "seq 1 5 &" });
+	const child = result.details?.backgroundJobs?.[0];
+	if (!child) throw new Error("expected a published shell child");
+	await manager.waitForAll();
+	const job = manager.getJob(child.id);
+	if (!job) throw new Error("expected the settled child row");
+	expect(job.resultTail?.uri).toBe("local://8.log");
+	expect(job.resultTail?.spilled).toBe(true);
+	expect(await Bun.file(artifactPath).text()).toBe("1\n2\n3\n4\n5\n");
+	await manager.dispose();
+});
+
+it("leaves resultTail unset and skips allocation for a silent settled shell child", async () => {
+	let allocated = 0;
+	const tool = new BashTool({
+		...session(),
+		allocateOutputArtifact: async () => {
+			allocated += 1;
+			return { id: "9", path: dir.join("artifacts", "9.log") };
+		},
+	});
+	const result = await tool.execute("silent-child", { command: "sleep 0.05 &" });
+	const child = result.details?.backgroundJobs?.[0];
+	if (!child) throw new Error("expected a published shell child");
+	await manager.waitForAll();
+	const job = manager.getJob(child.id);
+	if (!job) throw new Error("expected the settled child row");
+	expect(job.resultTail).toBeUndefined();
+	expect(allocated).toBe(0);
+	await manager.dispose();
+});
+
+it("keeps proc:// without spilled when saving a shell child artifact fails", async () => {
+	const tool = new BashTool({
+		...session(),
+		allocateOutputArtifact: async () => {
+			throw new Error("disk full");
+		},
+	});
+	const result = await tool.execute("fail-spill-child", { command: "seq 1 5 &" });
+	const child = result.details?.backgroundJobs?.[0];
+	if (!child) throw new Error("expected a published shell child");
+	await manager.waitForAll();
+	const job = manager.getJob(child.id);
+	if (!job) throw new Error("expected the settled child row");
+	expect(job.resultTail?.uri).toBe(`proc://${child.id}/streams/0`);
+	expect(job.resultTail?.spilled).toBeUndefined();
+	await manager.dispose();
+});
 
 it.skipIf(process.platform === "win32")("gives a background job the session identity", async () => {
 	const sessionFile = dir.join("sessions", "bg.jsonl");

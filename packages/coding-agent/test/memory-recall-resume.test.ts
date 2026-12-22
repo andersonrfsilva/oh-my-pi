@@ -98,7 +98,7 @@ function startProcess(
 		emitNotice: vi.fn(),
 		getHindsightSessionState: () => undefined,
 		subscribe: () => () => {},
-		refreshBaseSystemPrompt: async () => {},
+		proposeHeadRefresh: async () => {},
 	};
 	const binding = sessionManager.getProjectBinding();
 	const state = new MnemopiSessionState({
@@ -941,7 +941,11 @@ describe("project-bound transcript retention", () => {
 		const session = newSession(dir);
 		session.appendMessage({ role: "user", content: "private transcript", timestamp: Date.now() });
 		await session.setProjectBinding({ state: "bound", root: dir.path() });
-		const state = startProcess(dir, session, { "mnemopi.scoping": "project-bound", "mnemopi.autoRetain": true, "mnemopi.retainEveryNTurns": 1 });
+		const state = startProcess(dir, session, {
+			"mnemopi.scoping": "project-bound",
+			"mnemopi.autoRetain": true,
+			"mnemopi.retainEveryNTurns": 1,
+		});
 		const sleep = vi.spyOn(state.memory, "sleep");
 		const remember = vi.spyOn(state, "rememberInScope");
 		await state.maybeRetainOnAgentEnd([]);

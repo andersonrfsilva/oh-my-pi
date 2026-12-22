@@ -20,7 +20,10 @@ it("binds native reads between requests and stops recall after a conflicting pro
 	const b = path.join(projects, "b");
 	const agentDir = path.join(root, "agent");
 	for (const dir of [a, b, agentDir]) fs.mkdirSync(dir, { recursive: true });
-	for (const [dir, names] of [[a, ["one.txt", "two.txt"]], [b, ["other.txt", "more.txt", "last.txt"]]] as const) {
+	for (const [dir, names] of [
+		[a, ["one.txt", "two.txt"]],
+		[b, ["other.txt", "more.txt", "last.txt"]],
+	] as const) {
 		for (const name of names) fs.writeFileSync(path.join(dir, name), name);
 	}
 	const settings = Settings.isolated({
@@ -33,10 +36,15 @@ it("binds native reads between requests and stops recall after a conflicting pro
 		"mnemopi.autoRetain": true,
 		"compaction.enabled": false,
 	});
-	const start = (cwd: string, activeSettings = settings) => kit.start({
-		cwd, agentDir, settings: activeSettings, sessionManager: SessionManager.create(cwd, path.join(root, "sessions")),
-		toolNames: ["read"], rules: [],
-	});
+	const start = (cwd: string, activeSettings = settings) =>
+		kit.start({
+			cwd,
+			agentDir,
+			settings: activeSettings,
+			sessionManager: SessionManager.create(cwd, path.join(root, "sessions")),
+			toolNames: ["read"],
+			rules: [],
+		});
 	try {
 		const seed = await start(a);
 		expect(seed.sessionManager.getProjectBinding()).toEqual({ state: "bound", root: a });
@@ -50,8 +58,12 @@ it("binds native reads between requests and stops recall after a conflicting pro
 		const bDb = getMnemopiScopedDbPaths(seedB.getMnemopiSessionState()!.config)[0]!;
 		await seedB.dispose();
 		const legacySettings = Settings.isolated({
-			"memory.backend": "mnemopi", "mnemopi.scoping": "global", "mnemopi.noEmbeddings": true,
-			"mnemopi.llmMode": "none", "mnemopi.autoRetain": false, "compaction.enabled": false,
+			"memory.backend": "mnemopi",
+			"mnemopi.scoping": "global",
+			"mnemopi.noEmbeddings": true,
+			"mnemopi.llmMode": "none",
+			"mnemopi.autoRetain": false,
+			"compaction.enabled": false,
 		});
 		const legacy = await start(root, legacySettings);
 		await legacy.applyMemoryBackend();
@@ -63,17 +75,26 @@ it("binds native reads between requests and stops recall after a conflicting pro
 
 		const session = await start(root);
 		expect(session.sessionManager.getProjectBinding()).toEqual({ state: "pending" });
-		const mock = createMockModel({ responses: [
-			{ content: [
-				{ type: "toolCall", id: "read-one", name: "read", arguments: { path: path.join(a, "one.txt") } },
-				{ type: "toolCall", id: "read-two", name: "read", arguments: { path: path.join(a, "two.txt") } },
-			] },
-			// One file of B in passing keeps the binding to A; B overtaking A (3 > 2) makes it ambiguous.
-			{ content: ["other.txt", "more.txt", "last.txt"].map(name => (
-				{ type: "toolCall" as const, id: `read-${name}`, name: "read", arguments: { path: path.join(b, name) } }
-			)) },
-			{ content: ["done"] },
-		] });
+		const mock = createMockModel({
+			responses: [
+				{
+					content: [
+						{ type: "toolCall", id: "read-one", name: "read", arguments: { path: path.join(a, "one.txt") } },
+						{ type: "toolCall", id: "read-two", name: "read", arguments: { path: path.join(a, "two.txt") } },
+					],
+				},
+				// One file of B in passing keeps the binding to A; B overtaking A (3 > 2) makes it ambiguous.
+				{
+					content: ["other.txt", "more.txt", "last.txt"].map(name => ({
+						type: "toolCall" as const,
+						id: `read-${name}`,
+						name: "read",
+						arguments: { path: path.join(b, name) },
+					})),
+				},
+				{ content: ["done"] },
+			],
+		});
 		session.agent.streamFn = mock.stream;
 		await session.prompt("Summarize the deploy host.");
 		expect(session.sessionManager.getProjectBinding()).toEqual({ state: "ambiguous" });
@@ -90,7 +111,9 @@ it("binds native reads between requests and stops recall after a conflicting pro
 		for (const dbPath of [aDb, bDb, legacyDb]) {
 			const db = new Database(dbPath, { readonly: true });
 			try {
-				const rows = JSON.stringify(db.query("SELECT content FROM working_memory UNION ALL SELECT content FROM episodic_memory").all());
+				const rows = JSON.stringify(
+					db.query("SELECT content FROM working_memory UNION ALL SELECT content FROM episodic_memory").all(),
+				);
 				expect(rows).not.toContain("Summarize the deploy host");
 				expect(rows).not.toContain("one.txt");
 			} finally {
@@ -118,12 +141,28 @@ it("retains only verified documents from a clean project run, once across sessio
 	const manual = "Only the project maintainer approves releases.";
 	const document = (directory: string) => path.join(directory, "docs", "decisions.md");
 	const git = (cwd: string, ...args: string[]) => {
-		const result = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-			"-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd });
+		const result = Bun.spawnSync(
+			[
+				"git",
+				"-c",
+				"user.name=Fixture",
+				"-c",
+				"user.email=fixture@example.test",
+				"-c",
+				"commit.gpgSign=false",
+				"-c",
+				"core.hooksPath=/dev/null",
+				...args,
+			],
+			{ cwd },
+		);
 		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 	};
 	const commitFacts = (cwd: string, ...facts: string[]) => {
-		fs.writeFileSync(document(cwd), `# Decisões\n\n## Decisões confirmadas\n\n${facts.map(fact => `- ${fact}`).join("\n")}\n`);
+		fs.writeFileSync(
+			document(cwd),
+			`# Decisões\n\n## Decisões confirmadas\n\n${facts.map(fact => `- ${fact}`).join("\n")}\n`,
+		);
 		git(cwd, "add", "--", "docs/decisions.md");
 		git(cwd, "commit", "-qm", "Document decisions");
 	};
@@ -142,21 +181,42 @@ it("retains only verified documents from a clean project run, once across sessio
 		"mnemopi.autoRecall": false,
 		"compaction.enabled": false,
 	});
-	const start = (cwd: string) => kit.start({
-		cwd, agentDir, settings, sessionManager: SessionManager.create(cwd, path.join(root, "sessions")),
-		toolNames: ["read", "bash"], rules: [],
-	});
+	const start = (cwd: string) =>
+		kit.start({
+			cwd,
+			agentDir,
+			settings,
+			sessionManager: SessionManager.create(cwd, path.join(root, "sessions")),
+			toolNames: ["read", "bash"],
+			rules: [],
+		});
 	const prompt = async (session: AgentSession, documents: string[], opaque?: string) => {
 		const tools = documents.map((file, i) => ({
-			type: "toolCall" as const, id: `read-${i}`, name: "read", arguments: { path: file },
+			type: "toolCall" as const,
+			id: `read-${i}`,
+			name: "read",
+			arguments: { path: file },
 		}));
-		const mock = createMockModel({ responses: [
-			{ content: tools },
-			...(opaque ? [{ content: [{
-				type: "toolCall" as const, id: "opaque", name: "bash", arguments: { command: opaque },
-			}] }] : []),
-			{ content: ["The unrelated assistant transcript must not be retained."] },
-		] });
+		const mock = createMockModel({
+			responses: [
+				{ content: tools },
+				...(opaque
+					? [
+							{
+								content: [
+									{
+										type: "toolCall" as const,
+										id: "opaque",
+										name: "bash",
+										arguments: { command: opaque },
+									},
+								],
+							},
+						]
+					: []),
+				{ content: ["The unrelated assistant transcript must not be retained."] },
+			],
+		});
 		session.agent.streamFn = mock.stream;
 		await session.prompt("The unrelated human transcript must not be retained.");
 		expect(mock.calls.length).toBe(opaque ? 3 : 2);
@@ -169,9 +229,11 @@ it("retains only verified documents from a clean project run, once across sessio
 		const rows = () => {
 			const db = new Database(dbPath, { readonly: true });
 			try {
-				return db.query<{ content: string; source: string }, []>(
-					"SELECT content, source FROM working_memory UNION ALL SELECT content, source FROM episodic_memory",
-				).all();
+				return db
+					.query<{ content: string; source: string }, []>(
+						"SELECT content, source FROM working_memory UNION ALL SELECT content, source FROM episodic_memory",
+					)
+					.all();
 			} finally {
 				db.close();
 			}
@@ -182,11 +244,15 @@ it("retains only verified documents from a clean project run, once across sessio
 		expect(rows().map(row => row.content)).toEqual([manual]);
 		await pending.dispose();
 
-		await prompt(session, [document(a)], [
-			`cp -- '${document(b)}' '${document(a)}'`,
-			`git -C '${a}' add -- docs/decisions.md`,
-			`git -C '${a}' -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'Rewrite outside native read'`,
-		].join(" && "));
+		await prompt(
+			session,
+			[document(a)],
+			[
+				`cp -- '${document(b)}' '${document(a)}'`,
+				`git -C '${a}' add -- docs/decisions.md`,
+				`git -C '${a}' -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'Rewrite outside native read'`,
+			].join(" && "),
+		);
 		expect(Bun.spawnSync(["git", "show", "HEAD:docs/decisions.md"], { cwd: a }).stdout.toString()).toContain(factB);
 		expect(rows().map(row => row.content)).toEqual([manual]);
 		commitFacts(a, factA, manual);
@@ -197,12 +263,20 @@ it("retains only verified documents from a clean project run, once across sessio
 		await prompt(next, [document(a)]);
 		expect(rows().filter(row => row.content === factA)).toHaveLength(1);
 		expect(rows().find(row => row.content === manual)?.source).toBe("coding-agent-human");
-		expect(rows().map(row => row.content).sort()).toEqual([factA, manual].sort());
+		expect(
+			rows()
+				.map(row => row.content)
+				.sort(),
+		).toEqual([factA, manual].sort());
 
 		commitFacts(a, laterFact);
 		await prompt(next, [document(a), document(b)]);
 		expect(next.sessionManager.getProjectBinding()).toEqual({ state: "ambiguous" });
-		expect(rows().map(row => row.content).sort()).toEqual([factA, manual].sort());
+		expect(
+			rows()
+				.map(row => row.content)
+				.sort(),
+		).toEqual([factA, manual].sort());
 	} finally {
 		await kit.disposeSessions();
 		resetMemoryForTests();

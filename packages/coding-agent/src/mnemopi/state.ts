@@ -267,7 +267,10 @@ export interface MnemopiSessionStateApi {
  * A live `mnemopi.*` edit re-applies the backend, so the state's config agrees with the settings.
  */
 export function renderMnemopiInstructions(settings: Settings, subagent: boolean): string {
-	return prompt.render(mnemopiInstructions, { autoRetain: !subagent && cfgMnemopiScoping.get(settings) !== "project-bound" && cfgMnemopiAutoRetain.get(settings) });
+	return prompt.render(mnemopiInstructions, {
+		autoRetain:
+			!subagent && cfgMnemopiScoping.get(settings) !== "project-bound" && cfgMnemopiAutoRetain.get(settings),
+	});
 }
 
 export class MnemopiSessionState implements MnemopiSessionStateApi {
@@ -892,8 +895,15 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 	/** Store only text supplied directly by a human command. */
 	async rememberHumanFact(content: string): Promise<string> {
 		this.#assertProjectBinding();
-		if (this.config.scoping !== "project-bound" || this.aliasOf) throw new Error("Human fact requires a project-bound session");
-		const [scrubbed, options] = redactRememberWrite(content, { source: "coding-agent-human", scope: "bank", extract: false, veracity: "stated", memoryType: "fact" });
+		if (this.config.scoping !== "project-bound" || this.aliasOf)
+			throw new Error("Human fact requires a project-bound session");
+		const [scrubbed, options] = redactRememberWrite(content, {
+			source: "coding-agent-human",
+			scope: "bank",
+			extract: false,
+			veracity: "stated",
+			memoryType: "fact",
+		});
 		return this.#local().retain.memory.remember(scrubbed, options);
 	}
 
@@ -901,18 +911,37 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 	async rememberVerifiedProjectFacts(root: string, document: string, facts: readonly string[]): Promise<void> {
 		const settings = this.session.settings;
 		if (
-			this.aliasOf || this.#bindingInvalid || this.config.scoping !== "project-bound" ||
-			this.config.projectRoot !== root || getMnemopiSessionState(this.session) !== this ||
-			this.session.sessionId !== this.sessionId || cfgMemoryBackend.get(settings) !== "mnemopi" ||
-			cfgMnemopiScoping.get(settings) !== "project-bound" || !cfgMnemopiAutoRetainVerifiedFacts.get(settings)
-		) return;
+			this.aliasOf ||
+			this.#bindingInvalid ||
+			this.config.scoping !== "project-bound" ||
+			this.config.projectRoot !== root ||
+			getMnemopiSessionState(this.session) !== this ||
+			this.session.sessionId !== this.sessionId ||
+			cfgMemoryBackend.get(settings) !== "mnemopi" ||
+			cfgMnemopiScoping.get(settings) !== "project-bound" ||
+			!cfgMnemopiAutoRetainVerifiedFacts.get(settings)
+		)
+			return;
 		const binding = this.session.sessionManager.getProjectBinding();
 		if (binding?.state !== "bound" || binding.root !== root) return;
-		if (!document || isAbsolute(document) || document.includes("\\") || document.split("/").some(part => !part || part === "." || part === "..")) return;
+		if (
+			!document ||
+			isAbsolute(document) ||
+			document.includes("\\") ||
+			document.split("/").some(part => !part || part === "." || part === "..")
+		)
+			return;
 		try {
 			const file = realpathSync(resolve(root, document));
 			const fromRoot = relative(root, file);
-			if (!fromRoot || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot) || !statSync(file).isFile()) return;
+			if (
+				!fromRoot ||
+				fromRoot === ".." ||
+				fromRoot.startsWith(`..${sep}`) ||
+				isAbsolute(fromRoot) ||
+				!statSync(file).isFile()
+			)
+				return;
 		} catch {
 			return;
 		}
@@ -929,12 +958,16 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 				memoryType: "fact",
 				metadata: { document },
 			} satisfies MnemopiRememberOptions);
-			if (content !== fact || await store.hasContent(content)) continue;
+			if (content !== fact || (await store.hasContent(content))) continue;
 			if (
-				this.#bindingInvalid || getMnemopiSessionState(this.session) !== this ||
-				this.session.sessionId !== this.sessionId || cfgMemoryBackend.get(settings) !== "mnemopi" ||
-				cfgMnemopiScoping.get(settings) !== "project-bound" || !cfgMnemopiAutoRetainVerifiedFacts.get(settings)
-			) return;
+				this.#bindingInvalid ||
+				getMnemopiSessionState(this.session) !== this ||
+				this.session.sessionId !== this.sessionId ||
+				cfgMemoryBackend.get(settings) !== "mnemopi" ||
+				cfgMnemopiScoping.get(settings) !== "project-bound" ||
+				!cfgMnemopiAutoRetainVerifiedFacts.get(settings)
+			)
+				return;
 			this.#assertProjectBinding();
 			await store.remember(content, options);
 		}
@@ -1106,7 +1139,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 		if (!this.#commitRecall(generation, context ?? "", record)) return;
 		if (!context) return;
 		try {
-			await this.session.refreshBaseSystemPrompt();
+			await this.session.proposeHeadRefresh();
 		} catch (error) {
 			if (this.config.debug) logger.debug("Mnemopi: prompt refresh after recall failed", { error: String(error) });
 		}

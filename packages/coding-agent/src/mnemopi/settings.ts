@@ -70,7 +70,11 @@ export const cfgMnemopiScoping = register({
 });
 
 export const cfgMnemopiProjectRoots = register({ id: "mnemopi.projectRoots", type: "array", default: [] as string[] });
-export const cfgMnemopiProjectExclude = register({ id: "mnemopi.projectExclude", type: "array", default: [] as string[] });
+export const cfgMnemopiProjectExclude = register({
+	id: "mnemopi.projectExclude",
+	type: "array",
+	default: [] as string[],
+});
 
 export const cfgMnemopiEmbeddingVariant = register({
 	id: "mnemopi.embeddingVariant",

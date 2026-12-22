@@ -467,10 +467,23 @@ describe("MemoryProtocolHandler — mnemopi bridge (issue #4443)", () => {
 		const root = "/projects/bound";
 		const session = {
 			sessionId: "bound-url",
-			sessionManager: { getCwd: () => root, getSessionId: () => "bound-url", getProjectBinding: () => ({ state: "bound", root }) },
+			sessionManager: {
+				getCwd: () => root,
+				getSessionId: () => "bound-url",
+				getProjectBinding: () => ({ state: "bound", root }),
+			},
 			settings: Settings.isolated({ "memory.backend": "mnemopi", "mnemopi.scoping": "project-bound" }),
 		} as unknown as AgentSession;
-		const config = { ...state.config, scoping: "project-bound" as const, projectRoot: root, dbPath: dir.join("mnemopi.db"), bank: "bound", retainBank: "bound", recallBanks: ["bound"], globalBank: "bound" };
+		const config = {
+			...state.config,
+			scoping: "project-bound" as const,
+			projectRoot: root,
+			dbPath: dir.join("mnemopi.db"),
+			bank: "bound",
+			retainBank: "bound",
+			recallBanks: ["bound"],
+			globalBank: "bound",
+		};
 		const bound = new MnemopiSessionState({ sessionId: "bound-url", config, session });
 		setMnemopiSessionState(session, bound);
 		registerSession("bound-url", session);

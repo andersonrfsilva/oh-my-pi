@@ -135,12 +135,19 @@ export async function accessExplicitGeneralMemory(
 	text: string,
 ): Promise<string> {
 	const sessionId = session.sessionId;
-	if (cfgMemoryBackend.get(session.settings) !== "mnemopi" || cfgMnemopiScoping.get(session.settings) !== "project-bound") {
+	if (
+		cfgMemoryBackend.get(session.settings) !== "mnemopi" ||
+		cfgMnemopiScoping.get(session.settings) !== "project-bound"
+	) {
 		throw new Error("Explicit general memory requires project-bound Mnemopi.");
 	}
 	await Promise.all([loadMnemopi(), loadMnemopiCore()]);
-	if (session.sessionId !== sessionId || cfgMemoryBackend.get(session.settings) !== "mnemopi" ||
-		cfgMnemopiScoping.get(session.settings) !== "project-bound") throw new Error("Memory session changed.");
+	if (
+		session.sessionId !== sessionId ||
+		cfgMemoryBackend.get(session.settings) !== "mnemopi" ||
+		cfgMnemopiScoping.get(session.settings) !== "project-bound"
+	)
+		throw new Error("Memory session changed.");
 	const config = loadMnemopiConfig(session.settings, agentDir, "/");
 	config.dbPath = join(dirname(config.dbPath), "explicit-general-v1", "mnemopi.db");
 	config.scoping = "global";
@@ -149,12 +156,25 @@ export async function accessExplicitGeneralMemory(
 	const memory = openBank(config, config.bank, { reconcile: false });
 	try {
 		if (action === "retain") {
-			await memory.remember(redactMemorySecrets(text), { source: "coding-agent-human", scope: "bank", extract: false, veracity: "stated", memoryType: "fact" });
+			await memory.remember(redactMemorySecrets(text), {
+				source: "coding-agent-human",
+				scope: "bank",
+				extract: false,
+				veracity: "stated",
+				memoryType: "fact",
+			});
 			return "Memory fact stored.";
 		}
-		const results = await memory.recallEnhanced(text, config.recallLimit, { includeFacts: true, channelId: config.bank });
-		if (session.sessionId !== sessionId || cfgMemoryBackend.get(session.settings) !== "mnemopi" ||
-			cfgMnemopiScoping.get(session.settings) !== "project-bound") throw new Error("Memory session changed.");
+		const results = await memory.recallEnhanced(text, config.recallLimit, {
+			includeFacts: true,
+			channelId: config.bank,
+		});
+		if (
+			session.sessionId !== sessionId ||
+			cfgMemoryBackend.get(session.settings) !== "mnemopi" ||
+			cfgMnemopiScoping.get(session.settings) !== "project-bound"
+		)
+			throw new Error("Memory session changed.");
 		return results.map(result => `- ${result.content}`).join("\n") || "No relevant memories found.";
 	} finally {
 		await memory.close();
@@ -248,7 +268,8 @@ export const mnemopiBackend: MemoryBackend = {
 		const config = previous?.config ?? (session ? loadMnemopiConfig(session.settings, agentDir) : undefined);
 		if (boundRoot) {
 			const binding = session?.sessionManager.getProjectBinding();
-			if (binding?.state !== "bound" || binding.root !== boundRoot) throw new Error("Project-bound memory is no longer authorized");
+			if (binding?.state !== "bound" || binding.root !== boundRoot)
+				throw new Error("Project-bound memory is no longer authorized");
 		}
 		if (!config) return;
 		await loadMnemopiCore();
@@ -262,7 +283,8 @@ export const mnemopiBackend: MemoryBackend = {
 		await Bun.sleep(0);
 		if (boundRoot) {
 			const binding = session?.sessionManager.getProjectBinding();
-			if (binding?.state !== "bound" || binding.root !== boundRoot) throw new Error("Project-bound memory is no longer authorized");
+			if (binding?.state !== "bound" || binding.root !== boundRoot)
+				throw new Error("Project-bound memory is no longer authorized");
 		}
 		await removeDbFiles(getMnemopiScopedDbPaths(config));
 		if (!session?.sessionId || previous?.aliasOf || cfgMemoryBackend.get(session.settings) !== "mnemopi") return;
@@ -551,7 +573,8 @@ async function loadMnemopiConfigWithProviders(
 	usageLedger: Partial<ModelUsageLedger>,
 	session: AgentSession,
 ): Promise<MnemopiBackendConfig> {
-	const binding = cfgMnemopiScoping.get(settings) === "project-bound" ? session.sessionManager.getProjectBinding() : undefined;
+	const binding =
+		cfgMnemopiScoping.get(settings) === "project-bound" ? session.sessionManager.getProjectBinding() : undefined;
 	const config = loadMnemopiConfig(settings, agentDir, binding?.state === "bound" ? binding.root : undefined);
 	config.providerOptions = await resolveMnemopiProviderOptions(
 		config,

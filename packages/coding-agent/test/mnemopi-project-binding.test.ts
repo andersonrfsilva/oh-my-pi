@@ -1,7 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ProjectBindingDetector, projectFilesOfToolResult, projectRootsInPrompt, resolveProjectRoot } from "@oh-my-pi/pi-coding-agent/mnemopi/project-binding";
+import {
+	ProjectBindingDetector,
+	projectFilesOfToolResult,
+	projectRootsInPrompt,
+	resolveProjectRoot,
+} from "@oh-my-pi/pi-coding-agent/mnemopi/project-binding";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
@@ -49,7 +54,21 @@ describe("project binding", () => {
 		const data = path.join(project, "dados");
 		fs.mkdirSync(data, { recursive: true });
 		for (const dir of [project, data]) expect(Bun.spawnSync(["git", "init", "-q", dir]).exitCode).toBe(0);
-		expect(Bun.spawnSync(["git", "-C", project, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "initial"]).exitCode).toBe(0);
+		expect(
+			Bun.spawnSync([
+				"git",
+				"-C",
+				project,
+				"-c",
+				"user.name=test",
+				"-c",
+				"user.email=test@example.invalid",
+				"commit",
+				"--allow-empty",
+				"-qm",
+				"initial",
+			]).exitCode,
+		).toBe(0);
 		fs.writeFileSync(path.join(data, "file"), "ok");
 		expect(resolveProjectRoot(path.join(data, "file"))).toBe(fs.realpathSync(project));
 	});
@@ -83,7 +102,9 @@ describe("project binding", () => {
 		fs.writeFileSync(path.join(project, "file"), "ok");
 		const file = path.join(project, "file");
 		expect(projectRootsInPrompt(`Anexo enviado por ${file}`, [temp.path()], []).size).toBe(0);
-		expect(projectRootsInPrompt("leia o anexo e project/file", [temp.path()], [], temp.path())).toEqual(new Set([project]));
+		expect(projectRootsInPrompt("leia o anexo e project/file", [temp.path()], [], temp.path())).toEqual(
+			new Set([project]),
+		);
 		const detector = new ProjectBindingDetector();
 		detector.hint(projectRootsInPrompt(`Veja ${file}`, [temp.path()], []));
 		// The hinted project leads by one unit: another root needs one more file to overtake it.
@@ -102,7 +123,21 @@ describe("project binding", () => {
 		fs.writeFileSync(path.join(inner, "file"), "test");
 		expect(resolveProjectRoot(path.join(inner, "file"))).toBe(inner);
 		const linked = path.join(temp.path(), "linked");
-		expect(Bun.spawnSync(["git", "-C", inner, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "initial"]).exitCode).toBe(0);
+		expect(
+			Bun.spawnSync([
+				"git",
+				"-C",
+				inner,
+				"-c",
+				"user.name=test",
+				"-c",
+				"user.email=test@example.invalid",
+				"commit",
+				"--allow-empty",
+				"-qm",
+				"initial",
+			]).exitCode,
+		).toBe(0);
 		expect(Bun.spawnSync(["git", "-C", inner, "worktree", "add", "-qb", "linked-test", linked]).exitCode).toBe(0);
 		expect(resolveProjectRoot(linked)).toBe(inner);
 	});
@@ -119,7 +154,9 @@ describe("project binding", () => {
 		fs.writeFileSync(categoryFile, "metadata");
 		expect(resolveProjectRoot(categoryFile, [category])).toBeUndefined();
 		expect(resolveProjectRoot(path.join(project, "file"), [category], ["group"])).toBeUndefined();
-		expect(resolveProjectRoot(path.join(category, "escape", "clients", "group", "project", "file"), [category])).toBe(project);
+		expect(resolveProjectRoot(path.join(category, "escape", "clients", "group", "project", "file"), [category])).toBe(
+			project,
+		);
 		const outside = path.join(temp.path(), "outside");
 		fs.writeFileSync(outside, "outside");
 		expect(resolveProjectRoot(path.join(category, "escape", "outside"), [category])).toBeUndefined();

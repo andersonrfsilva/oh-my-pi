@@ -13,18 +13,32 @@ await Promise.all([loadMnemopi(), loadMnemopiCore()]);
 describe("project-bound memory", () => {
 	it("opens a separate general database only on explicit human access", async () => {
 		await using tmp = await TempDir.create("@general-bound-");
-		const settings = Settings.isolated({ "memory.backend": "mnemopi", "mnemopi.scoping": "project-bound", "mnemopi.dbPath": tmp.join("mnemopi.db"), "mnemopi.noEmbeddings": true, "mnemopi.llmMode": "none" });
+		const settings = Settings.isolated({
+			"memory.backend": "mnemopi",
+			"mnemopi.scoping": "project-bound",
+			"mnemopi.dbPath": tmp.join("mnemopi.db"),
+			"mnemopi.noEmbeddings": true,
+			"mnemopi.llmMode": "none",
+		});
 		const session = { sessionId: "test", settings } as never;
 		const project = loadMnemopiConfig(settings, tmp.path(), "/projects/a");
 		await accessExplicitGeneralMemory(session, tmp.path(), "retain", "general aardvark canary");
-		expect(await accessExplicitGeneralMemory(session, tmp.path(), "recall", "aardvark")).toContain("general aardvark canary");
+		expect(await accessExplicitGeneralMemory(session, tmp.path(), "recall", "aardvark")).toContain(
+			"general aardvark canary",
+		);
 		expect(existsSync(getMnemopiScopedDbPaths(project)[0])).toBe(false);
 		expect(existsSync(tmp.join("mnemopi.db"))).toBe(false);
 	});
 
 	it("isolates project facts and revokes pending and subsequent reads", async () => {
 		await using tmp = await TempDir.create("@project-bound-");
-		const settings = Settings.isolated({ "mnemopi.scoping": "project-bound", "mnemopi.dbPath": tmp.join("mnemopi.db"), "mnemopi.noEmbeddings": true, "mnemopi.llmMode": "none", "mnemopi.autoRetain": true });
+		const settings = Settings.isolated({
+			"mnemopi.scoping": "project-bound",
+			"mnemopi.dbPath": tmp.join("mnemopi.db"),
+			"mnemopi.noEmbeddings": true,
+			"mnemopi.llmMode": "none",
+			"mnemopi.autoRetain": true,
+		});
 		expect(() => loadMnemopiConfig(settings, tmp.path())).toThrow();
 		const a = loadMnemopiConfig(settings, tmp.path(), "/projects/a");
 		const b = loadMnemopiConfig(settings, tmp.path(), "/projects/b");

@@ -13,19 +13,25 @@ function repo(): string {
 	return root;
 }
 function git(root: string, ...args: string[]) {
-	const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd: root });
+	const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
+		cwd: root,
+	});
 	if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 }
 function commit(root: string) {
 	git(root, "add", ".");
 	git(root, "commit", "-qm", "docs");
 }
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("verified project facts", () => {
 	it("extracts only safe standalone bullets in confirmed sections of committed files", () => {
 		const root = repo();
-		writeFileSync(join(root, "docs/decisions.md"), `## Propostas
+		writeFileSync(
+			join(root, "docs/decisions.md"),
+			`## Propostas
 - Ideia ainda não aprovada.
 ## Decisões confirmadas
 - Usamos SQLite para persistência local.
@@ -49,16 +55,25 @@ describe("verified project facts", () => {
 -->
 ### Detalhes
 - Isto não é um fato independente.
-`);
-		writeFileSync(join(root, "docs/adr/001-storage.md"), "# Storage\n\n**Status:** Accepted\n\n## Decision\n- Armazenamos dados apenas localmente.\n");
-		writeFileSync(join(root, "docs/adr/002-proposed.md"), "Status: Proposed\n\n## Decision\n- Escolhemos outra implementação.\n");
+`,
+		);
+		writeFileSync(
+			join(root, "docs/adr/001-storage.md"),
+			"# Storage\n\n**Status:** Accepted\n\n## Decision\n- Armazenamos dados apenas localmente.\n",
+		);
+		writeFileSync(
+			join(root, "docs/adr/002-proposed.md"),
+			"Status: Proposed\n\n## Decision\n- Escolhemos outra implementação.\n",
+		);
 		commit(root);
 		expect(readVerifiedProjectFacts(root, "docs/decisions.md")).toEqual([
 			"Usamos SQLite para persistência local.",
 			"Dados locais não são publicados.",
 			"A unidade ativa é habblaud.service.",
 		]);
-		expect(readVerifiedProjectFacts(root, "docs/adr/001-storage.md")).toEqual(["Armazenamos dados apenas localmente."]);
+		expect(readVerifiedProjectFacts(root, "docs/adr/001-storage.md")).toEqual([
+			"Armazenamos dados apenas localmente.",
+		]);
 		expect(readVerifiedProjectFacts(root, "docs/adr/002-proposed.md")).toEqual([]);
 		writeFileSync(join(root, "docs/decisions.md"), "## Invariantes\n- Alteração ainda não confirmada.\n");
 		expect(readVerifiedProjectFacts(root, "docs/decisions.md")).toEqual([]);

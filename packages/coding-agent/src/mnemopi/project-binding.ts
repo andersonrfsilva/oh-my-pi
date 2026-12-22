@@ -9,7 +9,11 @@ function within(root: string, candidate: string): boolean {
 }
 
 /** Resolve only existing paths; configured category symlinks cannot escape their category. */
-export function resolveProjectRoot(candidate: string, roots: readonly string[] = [], excluded: readonly string[] = []): string | undefined {
+export function resolveProjectRoot(
+	candidate: string,
+	roots: readonly string[] = [],
+	excluded: readonly string[] = [],
+): string | undefined {
 	try {
 		const absolute = path.resolve(candidate);
 		const real = fs.realpathSync(absolute);
@@ -23,9 +27,14 @@ export function resolveProjectRoot(candidate: string, roots: readonly string[] =
 		for (const category of categories) {
 			if (within(category.lexical, absolute) && !within(category.real, real)) return undefined;
 		}
-		if (excluded.some(item => path.isAbsolute(item)
-			? within(path.resolve(item), absolute) || within(path.resolve(item), real)
-			: absolute.split(path.sep).includes(item) || real.split(path.sep).includes(item))) return undefined;
+		if (
+			excluded.some(item =>
+				path.isAbsolute(item)
+					? within(path.resolve(item), absolute) || within(path.resolve(item), real)
+					: absolute.split(path.sep).includes(item) || real.split(path.sep).includes(item),
+			)
+		)
+			return undefined;
 		const directory = fs.statSync(real).isDirectory() ? real : path.dirname(real);
 		let repository = vcs.repo(directory);
 		// A project's `dados/` carries its own `.git` only to keep `git clean` away (workspace rule): the project is the repo above.
@@ -34,7 +43,11 @@ export function resolveProjectRoot(candidate: string, roots: readonly string[] =
 		}
 		if (repository) {
 			let root = fs.realpathSync(repository.primaryRoot());
-			if (path.basename(root) === "src" && categories.some(category => path.dirname(path.dirname(root)) === category.real)) root = path.dirname(root);
+			if (
+				path.basename(root) === "src" &&
+				categories.some(category => path.dirname(path.dirname(root)) === category.real)
+			)
+				root = path.dirname(root);
 			return root;
 		}
 		for (const category of categories) {
@@ -57,7 +70,12 @@ export function resolveProjectRoot(candidate: string, roots: readonly string[] =
 }
 
 /** Existing absolute paths in human text are hints, not authorization to bind. */
-export function projectRootsInPrompt(prompt: string, roots: readonly string[], excluded: readonly string[], cwd = process.cwd()): Set<string> {
+export function projectRootsInPrompt(
+	prompt: string,
+	roots: readonly string[],
+	excluded: readonly string[],
+	cwd = process.cwd(),
+): Set<string> {
 	const found = new Set<string>();
 	for (const line of prompt.split("\n")) {
 		if (/^\s*(?:anexo enviado|attachment (?:sent|uploaded))\b/i.test(line)) continue;
@@ -112,7 +130,11 @@ export function projectFilesOfToolResult(
  * Agents work mostly through `bash`: the directory a command ran in (a leading `cd`) and the existing files it names
  * are evidence too. Paths are only candidates: the caller keeps files (and the run directory) that resolve to a project.
  */
-function bashProjectPaths(input: unknown, ranIn: unknown, cwd: string): { file: string; verifiedRead: boolean; directory?: boolean }[] {
+function bashProjectPaths(
+	input: unknown,
+	ranIn: unknown,
+	cwd: string,
+): { file: string; verifiedRead: boolean; directory?: boolean }[] {
 	const command = (input as { command?: unknown } | undefined)?.command;
 	if (typeof command !== "string") return [];
 	const home = process.env.HOME ?? "";
@@ -123,7 +145,14 @@ function bashProjectPaths(input: unknown, ranIn: unknown, cwd: string): { file: 
 	for (const raw of command.split(/[\s"'`()|;&<>]+/)) {
 		if (seen.size >= 64) break;
 		// Shell syntax the scanner cannot resolve: variables, globs, braces, options, assignments.
-		if (!raw || /[$*?{}[\]=]/.test(raw) || raw.startsWith("-") || !/[/.]/.test(raw) || /^[A-Za-z][\w+.-]*:\/\//.test(raw)) continue;
+		if (
+			!raw ||
+			/[$*?{}[\]=]/.test(raw) ||
+			raw.startsWith("-") ||
+			!/[/.]/.test(raw) ||
+			/^[A-Za-z][\w+.-]*:\/\//.test(raw)
+		)
+			continue;
 		const file = raw.startsWith("~/") ? path.join(home, raw.slice(2)) : path.resolve(base, raw);
 		if (seen.has(file)) continue;
 		seen.add(file);
