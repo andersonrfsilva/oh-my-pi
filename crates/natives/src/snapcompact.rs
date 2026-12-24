@@ -23,7 +23,7 @@ use fontdue::{Font, FontSettings, Metrics};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use resvg::usvg::fontdb::{FaceInfo, ID, Source, Stretch, Style, Weight};
-use ttf_parser::{Face, PlatformId, Tag, cmap};
+use ttf_parser::{Face, GlyphId, PlatformId, Tag, cmap};
 
 use crate::{svg::system_font_db, task};
 
@@ -87,6 +87,15 @@ impl LoadedFace {
 		.ok()?;
 		Some(Self { font, cmap })
 	}
+
+	fn covers(&self, chars: &[char]) -> bool {
+		let Some(subtable) = cmap::Table::parse(&self.cmap).and_then(select_unicode_subtable) else {
+			return false;
+		};
+		chars
+			.iter()
+			.all(|&ch| glyph_metrics(&self.font, subtable, ch).is_some())
+	}
 }
 
 fn cmap_table(data: &[u8], collection_index: u32) -> Option<Box<[u8]>> {
@@ -118,13 +127,37 @@ impl FaceSource {
 			Self::Bundled => LoadedFace::parse(&BUNDLED_FONT, 0),
 		}
 	}
+
+	/// Whether the face has an outline for every character. Reads only those
+	/// glyphs; `load` expands the whole face, hundreds of MB for a CJK one.
+	fn has_outlines(&self, chars: &[char]) -> bool {
+		let check = |data: &[u8], collection_index: u32| {
+			let Ok(face) = Face::parse(data, collection_index) else {
+				return false;
+			};
+			let Some(subtable) = face.tables().cmap.and_then(select_unicode_subtable) else {
+				return false;
+			};
+			chars.iter().all(|&ch| {
+				unicode_glyph_index(subtable, ch)
+					.and_then(|index| face.glyph_bounding_box(GlyphId(index)))
+					.is_some_and(|bounds| bounds.x_max > bounds.x_min && bounds.y_max > bounds.y_min)
+			})
+		};
+		match *self {
+			Self::Installed(id) => system_font_db().with_face_data(id, check).unwrap_or(false),
+			Self::Bundled => check(&BUNDLED_FONT, 0),
+		}
+	}
 }
 
 struct CandidateFace {
 	source:   FaceSource,
 	/// Reject non-covering faces without loading all of their glyph outlines.
 	cmap:     OnceLock<Option<Box<[u8]>>>,
-	outlines: OnceLock<Option<LoadedFace>>,
+	/// Set only once the face covers a transcript: this cache lives as long as
+	/// the process, so keeping rejected faces would hold every installed font.
+	outlines: OnceLock<LoadedFace>,
 }
 
 impl CandidateFace {
@@ -149,16 +182,23 @@ impl CandidateFace {
 			return false;
 		}
 
-		let Some(loaded) = self.outlines.get_or_init(|| self.source.load()).as_ref() else {
+		if let Some(loaded) = self.outlines.get() {
+			return loaded.covers(chars);
+		}
+		if !self.source.has_outlines(chars) {
 			return false;
-		};
-		let Some(subtable) = cmap::Table::parse(&loaded.cmap).and_then(select_unicode_subtable)
-		else {
-			return false;
-		};
-		chars
-			.iter()
-			.all(|&ch| glyph_metrics(&loaded.font, subtable, ch).is_some())
+		}
+		// Concurrent resolves wait for one load, then check their own characters.
+		self
+			.outlines
+			.get_or_try_init(|| {
+				self
+					.source
+					.load()
+					.filter(|loaded| loaded.covers(chars))
+					.ok_or(())
+			})
+			.is_ok_and(|loaded| loaded.covers(chars))
 	}
 }
 
@@ -940,7 +980,7 @@ fn render_snapcompact_png_sync(
 		.faces
 		.get(options.font_id as usize)
 		.and_then(|face| {
-			let loaded = face.outlines.get()?.as_ref()?;
+			let loaded = face.outlines.get()?;
 			let subtable = cmap::Table::parse(&loaded.cmap).and_then(select_unicode_subtable)?;
 			Some((&loaded.font, subtable))
 		})
@@ -1117,11 +1157,7 @@ mod tests {
 		let text = "?Az09~éß€αΣЖ→≈≤±×µ°…“”—•─│▒■";
 		assert!(face.covers(&text.chars().collect::<Vec<_>>()));
 		assert!(!face.covers(&['漢']));
-		let loaded = face
-			.outlines
-			.get()
-			.and_then(Option::as_ref)
-			.expect("covering face loads");
+		let loaded = face.outlines.get().expect("covering face loads");
 		let subtable = cmap::Table::parse(&loaded.cmap)
 			.and_then(select_unicode_subtable)
 			.expect("bundled face has a Unicode cmap");
@@ -1138,6 +1174,17 @@ mod tests {
 			.expect("decode PNG")
 			.into_rgb8();
 		assert!((0..16).any(|y| (8..16).any(|x| png.get_pixel(x, y).0 != PALETTE[0])));
+	}
+
+	#[test]
+	fn a_face_that_cannot_draw_the_text_is_not_kept_in_memory() {
+		// The bundled face maps U+00A0 to a glyph without an outline.
+		let face = CandidateFace::new(FaceSource::Bundled);
+		assert!(!face.covers(&['A', '\u{a0}']));
+		assert!(face.outlines.get().is_none(), "rejected face stayed loaded");
+		assert!(face.covers(&['A']));
+		assert!(face.outlines.get().is_some());
+		assert!(!face.covers(&['A', '\u{a0}']));
 	}
 
 	#[test]

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Compacting text with characters no installed font can draw no longer keeps every font it tried in memory, which could hold over 20 GB until omp exited on systems with many CJK fonts.
+
 ## [19.8.9] - 2026-12-22
 
 ### Added
